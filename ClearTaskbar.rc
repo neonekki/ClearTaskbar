@@ -1,0 +1,29 @@
+#include <windows.h>
+#include "resource.h"
+
+IDD_SETUP DIALOGEX 0, 0, 236, 182
+STYLE DS_SETFONT | DS_MODALFRAME | DS_FIXEDSYS | WS_POPUP | WS_CAPTION | WS_SYSMENU
+EXSTYLE WS_EX_DLGMODALFRAME
+CAPTION "ClearTaskbar"
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    LTEXT           "The taskbar itself is made fully clear (no background, no top line). Choose how the preview window that appears when you hover a taskbar button should look:",
+                    IDC_NOTE, 12, 10, 212, 34
+    GROUPBOX        "Preview window background", IDC_PREVIEW_GROUP, 12, 46, 212, 72
+    CONTROL         "Clear (see-through)", IDC_PREVIEW_CLEAR, "Button",
+                    BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP, 24, 60, 190, 11
+    CONTROL         "OLED black (#000000)", IDC_PREVIEW_BLACK, "Button",
+                    BS_AUTORADIOBUTTON, 24, 74, 190, 11
+    CONTROL         "Follow the Windows accent colour", IDC_PREVIEW_ACCENT, "Button",
+                    BS_AUTORADIOBUTTON, 24, 88, 190, 11
+    CONTROL         "Custom colour:", IDC_PREVIEW_CUSTOM, "Button",
+                    BS_AUTORADIOBUTTON, 24, 102, 66, 11
+    EDITTEXT        IDC_COLOR_EDIT, 94, 100, 54, 14, ES_AUTOHSCROLL | ES_UPPERCASE
+    PUSHBUTTON      "Pick...", IDC_COLOR_PICK, 156, 99, 48, 16
+    CONTROL         "Start ClearTaskbar with Windows", IDC_STARTUP, "Button",
+                    BS_AUTOCHECKBOX | WS_GROUP | WS_TABSTOP, 12, 126, 212, 11
+    LTEXT           "Changes take effect immediately. No background process is left running.",
+                    -1, 12, 142, 212, 20
+    DEFPUSHBUTTON   "Apply", IDOK, 122, 162, 50, 16
+    PUSHBUTTON      "Cancel", IDCANCEL, 174, 162, 50, 16
+END

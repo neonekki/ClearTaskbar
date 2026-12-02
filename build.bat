@@ -18,10 +18,11 @@ if not defined VCVARS goto :novs
 call "%VCVARS%" >nul
 if errorlevel 1 goto :novs
 
+rc /nologo /fo ClearTaskbar.res ClearTaskbar.rc || goto :fail
 cl /nologo /O1 /MT /GS- /EHsc /LD tap.cpp /Fe:taptb.dll /link /NODEFAULTLIB:MSVCRT user32.lib advapi32.lib RuntimeObject.lib WindowsApp.lib || goto :fail
-cl /nologo /O1 /MT /GS- /EHsc ClearTaskbar.cpp /Fe:ClearTaskbar.exe /link /SUBSYSTEM:WINDOWS user32.lib dwmapi.lib advapi32.lib || goto :fail
+cl /nologo /O1 /MT /GS- /EHsc ClearTaskbar.cpp ClearTaskbar.res /Fe:ClearTaskbar.exe /link /SUBSYSTEM:WINDOWS user32.lib dwmapi.lib advapi32.lib comdlg32.lib || goto :fail
 
-del *.obj *.lib *.exp 2>nul
+del *.obj *.lib *.exp *.res 2>nul
 echo.
 echo Built ClearTaskbar.exe + taptb.dll. Keep them in the same folder.
 echo Run ClearTaskbar.exe once; run it again after explorer restarts.

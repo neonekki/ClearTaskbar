@@ -47,17 +47,47 @@ using Microsoft::WRL::Wrappers::HStringReference;
 
 class Tap;
 
-// Stored by ClearTaskbar.exe; 0xFFFFFFFF means "leave what Windows has".
-static const DWORD kPreviewWindowsDefault = 0xFFFFFFFFu;
-static const DWORD kPreviewPureBlack = 0x00000000u;
+// Preview background styles, chosen in ClearTaskbar.exe's setup menu:
+//   0 clear (see-through)  1 OLED black  2 Windows accent  3 custom #RRGGBB
+static const DWORD kPreviewClear = 0;
+static const DWORD kPreviewBlack = 1;
+static const DWORD kPreviewAccent = 2;
+static const DWORD kPreviewCustom = 3;
 
-static DWORD ReadPreviewColor()
+static bool ReadDword(const wchar_t* key, const wchar_t* name, DWORD* out)
 {
-    DWORD rgb = 0, size = sizeof(rgb), type = 0;
-    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\ClearTaskbar", L"PreviewColor",
-                     RRF_RT_REG_DWORD, &type, &rgb, &size) != ERROR_SUCCESS)
-        return kPreviewPureBlack;
-    return rgb;
+    DWORD size = sizeof(*out), type = 0;
+    return RegGetValueW(HKEY_CURRENT_USER, key, name, RRF_RT_REG_DWORD, &type, out, &size) == ERROR_SUCCESS;
+}
+
+// Windows keeps the accent colour as 0xAABBGGRR.
+static DWORD ReadAccentColor()
+{
+    DWORD v = 0;
+    if (ReadDword(L"Software\\Microsoft\\Windows\\DWM", L"AccentColor", &v))
+        return ((v & 0xFF) << 16) | (v & 0xFF00) | ((v >> 16) & 0xFF);
+
+    v = 0;
+    if (ReadDword(L"Software\\Microsoft\\Windows\\DWM", L"ColorizationColor", &v))
+        return v & 0xFFFFFF;                                  // 0xAARRGGBB
+
+    return 0x000000;
+}
+
+static DWORD PreviewColorNow(DWORD* mode)
+{
+    DWORD m = kPreviewBlack, rgb = 0;
+    if (!ReadDword(L"Software\\ClearTaskbar", L"PreviewMode", &m)) m = kPreviewBlack;
+    ReadDword(L"Software\\ClearTaskbar", L"PreviewColor", &rgb);
+    *mode = m;
+
+    switch (m)
+    {
+    case kPreviewClear:  return 0;
+    case kPreviewAccent: return ReadAccentColor();
+    case kPreviewCustom: return rgb & 0xFFFFFF;
+    default:             return 0x000000;
+    }
 }
 
 // The brush has to be created inside explorer's XAML runtime, on its UI thread (we are on it).
@@ -80,13 +110,8 @@ static ComPtr<ABI::Windows::UI::Xaml::Media::ISolidColorBrush> MakeSolidBrush(DW
     return brush;
 }
 
-// Fills we changed, with the brush Windows had there, so "default" can put it back.
-struct PreviewFill
-{
-    InstanceHandle handle = 0;
-    ComPtr<ABI::Windows::UI::Xaml::Media::IBrush> original;
-};
-static PreviewFill g_preview[16];
+// Preview fills we have painted, so a second run of the exe can restyle them.
+static InstanceHandle g_previewHandles[16];
 static int g_previewCount = 0;
 
 static Tap* g_instance = nullptr;   // live TAP, so a second run can re-read the colour
@@ -178,57 +203,57 @@ class Tap final : public IObjectWithSite, public IVisualTreeServiceCallback2
         return false;
     }
 
-    // Colour the preview flyout's fill instead of hiding it.
-    void ColourPreviewFill(InstanceHandle h)
+    // Style the preview flyout's background according to the setup menu.
+    void ApplyPreviewBrush(InstanceHandle h)
     {
-        const DWORD rgb = ReadPreviewColor();
-        for (int i = 0; i < g_previewCount; i++)
-        {
-            if (g_preview[i].handle == h) { ApplyPreviewBrush(i, rgb); return; }
-        }
-
-        int slot = -1;
-        ComPtr<IInspectable> probe;
-        for (int i = 0; i < g_previewCount && slot < 0; i++)
-            if (FAILED(m_diag->GetIInspectableFromHandle(g_preview[i].handle, probe.GetAddressOf())))
-                slot = i;                                  // a closed flyout's slot: reuse it
-        if (slot < 0 && g_previewCount < (int)_countof(g_preview)) slot = g_previewCount++;
-        if (slot < 0) return;
-
         ComPtr<IInspectable> obj;
         if (FAILED(m_diag->GetIInspectableFromHandle(h, obj.GetAddressOf()))) return;
-        ComPtr<ABI::Windows::UI::Xaml::Shapes::IShape> shape;
-        if (FAILED(obj.As(&shape))) return;
 
-        g_preview[slot].handle = h;
-        g_preview[slot].original.Reset();
-        shape->get_Fill(g_preview[slot].original.GetAddressOf());
-        ApplyPreviewBrush(slot, rgb);
-    }
+        DWORD mode = kPreviewBlack;
+        const DWORD rgb = PreviewColorNow(&mode);
 
-    void ApplyPreviewBrush(int slot, DWORD rgb)
-    {
-        ComPtr<IInspectable> obj;
-        if (FAILED(m_diag->GetIInspectableFromHandle(g_preview[slot].handle, obj.GetAddressOf()))) return;
-        ComPtr<ABI::Windows::UI::Xaml::Shapes::IShape> shape;
-        if (FAILED(obj.As(&shape))) return;
-
-        if (rgb == kPreviewWindowsDefault)
+        if (mode == kPreviewClear)
         {
-            if (g_preview[slot].original) shape->put_Fill(g_preview[slot].original.Get());
-            TapLog("[tap] preview fill restored to the Windows brush");
+            ComPtr<ABI::Windows::UI::Xaml::IUIElement> ui;
+            if (SUCCEEDED(obj.As(&ui))) ui->put_Opacity(0.0);
+            TapLog("[tap] preview background: clear");
             return;
         }
 
+        ComPtr<ABI::Windows::UI::Xaml::Shapes::IShape> shape;
+        if (FAILED(obj.As(&shape))) return;
+
         ComPtr<ABI::Windows::UI::Xaml::Media::ISolidColorBrush> brush = MakeSolidBrush(rgb);
         if (!brush) { TapLog("[tap] preview: could not create a solid brush"); return; }
+
         ComPtr<ABI::Windows::UI::Xaml::Media::IBrush> asBrush;
         brush.As(&asBrush);
-        const HRESULT hr = shape->put_Fill(asBrush.Get());
-        if (FAILED(hr)) { TapLog("[tap] preview: put_Fill hr=0x%08X", (unsigned)hr); return; }
+        if (FAILED(shape->put_Fill(asBrush.Get())))
+        {
+            TapLog("[tap] preview: put_Fill failed");
+            return;
+        }
+
         ComPtr<ABI::Windows::UI::Xaml::IUIElement> ui;
         if (SUCCEEDED(obj.As(&ui))) ui->put_Opacity(1.0);
-        TapLog("[tap] preview fill = #%06X", (unsigned)(rgb & 0xFFFFFFu));
+        TapLog("[tap] preview background: #%06X (%s)", (unsigned)(rgb & 0xFFFFFFu),
+               mode == kPreviewAccent ? "accent" : mode == kPreviewCustom ? "custom" : "oled black");
+    }
+
+    // Keep the handle so a re-run of the exe can restyle a flyout that is still open.
+    void RememberPreviewFill(InstanceHandle h)
+    {
+        for (int i = 0; i < g_previewCount; i++)
+            if (g_previewHandles[i] == h) return;
+
+        ComPtr<IInspectable> probe;
+        for (int i = 0; i < g_previewCount; i++)
+            if (FAILED(m_diag->GetIInspectableFromHandle(g_previewHandles[i], probe.GetAddressOf())))
+            {
+                g_previewHandles[i] = h;               // a closed flyout's slot: reuse it
+                return;
+            }
+        if (g_previewCount < (int)_countof(g_previewHandles)) g_previewHandles[g_previewCount++] = h;
     }
 
     bool Zero(InstanceHandle h, const wchar_t* name, const wchar_t* type)
@@ -294,9 +319,8 @@ public:
     // --preview-color takes effect on the flyouts that already exist.
     void RefreshPreview()
     {
-        const DWORD rgb = ReadPreviewColor();
-        for (int i = 0; i < g_previewCount; i++) ApplyPreviewBrush(i, rgb);
-        TapLog("[tap] preview colour re-applied to %d fill(s)", g_previewCount);
+        for (int i = 0; i < g_previewCount; i++) ApplyPreviewBrush(g_previewHandles[i]);
+        TapLog("[tap] preview style re-applied to %d fill(s)", g_previewCount);
     }
 
     // IVisualTreeServiceCallback
@@ -321,7 +345,11 @@ public:
             (wcscmp(el.Name, L"BackgroundFill") == 0 || wcscmp(el.Name, L"BackgroundStroke") == 0))
         {
             if (!flyout) Zero(el.Handle, el.Name, el.Type);
-            else if (wcscmp(el.Name, L"BackgroundFill") == 0) ColourPreviewFill(el.Handle);
+            else if (wcscmp(el.Name, L"BackgroundFill") == 0)
+            {
+                RememberPreviewFill(el.Handle);
+                ApplyPreviewBrush(el.Handle);
+            }
         }
         return S_OK;
     }
