@@ -1,29 +1,45 @@
 #include <windows.h>
 #include "resource.h"
 
-IDD_SETUP DIALOGEX 0, 0, 236, 182
+IDD_SETUP DIALOGEX 0, 0, 264, 296
 STYLE DS_SETFONT | DS_MODALFRAME | DS_FIXEDSYS | WS_POPUP | WS_CAPTION | WS_SYSMENU
 EXSTYLE WS_EX_DLGMODALFRAME
 CAPTION "ClearTaskbar"
 FONT 9, "Segoe UI", 400, 0, 0x1
 BEGIN
-    LTEXT           "The taskbar itself is made fully clear (no background, no top line). Choose how the preview window that appears when you hover a taskbar button should look:",
-                    IDC_NOTE, 12, 10, 212, 34
-    GROUPBOX        "Preview window background", IDC_PREVIEW_GROUP, 12, 46, 212, 72
+    LTEXT           "The taskbar and the window that pops up when you hover a taskbar button are styled separately.",
+                    IDC_NOTE, 12, 10, 240, 20
+
+    GROUPBOX        "Taskbar background", IDC_TASKBAR_GROUP, 12, 34, 240, 96
+    CONTROL         "Fully clear (see-through)", IDC_TASKBAR_CLEAR, "Button",
+                    BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP, 24, 48, 210, 11
+    CONTROL         "Colour:", IDC_TASKBAR_COLOR, "Button",
+                    BS_AUTORADIOBUTTON, 24, 64, 48, 11
+    EDITTEXT        IDC_TASKBAR_COLOR_EDIT, 74, 62, 54, 14, ES_AUTOHSCROLL | ES_UPPERCASE
+    PUSHBUTTON      "Pick...", IDC_TASKBAR_COLOR_PICK, 134, 61, 48, 16
+    LTEXT           "Opacity:", IDC_OPACITY_LABEL, 24, 84, 40, 11
+    EDITTEXT        IDC_OPACITY_EDIT, 66, 82, 34, 14, ES_NUMBER | ES_AUTOHSCROLL
+    LTEXT           "%  (0 hides the taskbar background entirely)", IDC_OPACITY_SUFFIX, 104, 84, 140, 11
+    CONTROL         "Remove the top separator line", IDC_SEPARATOR, "Button",
+                    BS_AUTOCHECKBOX | WS_GROUP | WS_TABSTOP, 24, 104, 210, 11
+
+    GROUPBOX        "Hover preview background", IDC_PREVIEW_GROUP, 12, 138, 240, 72
     CONTROL         "Clear (see-through)", IDC_PREVIEW_CLEAR, "Button",
-                    BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP, 24, 60, 190, 11
+                    BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP, 24, 152, 210, 11
     CONTROL         "OLED black (#000000)", IDC_PREVIEW_BLACK, "Button",
-                    BS_AUTORADIOBUTTON, 24, 74, 190, 11
+                    BS_AUTORADIOBUTTON, 24, 166, 210, 11
     CONTROL         "Follow the Windows accent colour", IDC_PREVIEW_ACCENT, "Button",
-                    BS_AUTORADIOBUTTON, 24, 88, 190, 11
+                    BS_AUTORADIOBUTTON, 24, 180, 210, 11
     CONTROL         "Custom colour:", IDC_PREVIEW_CUSTOM, "Button",
-                    BS_AUTORADIOBUTTON, 24, 102, 66, 11
-    EDITTEXT        IDC_COLOR_EDIT, 94, 100, 54, 14, ES_AUTOHSCROLL | ES_UPPERCASE
-    PUSHBUTTON      "Pick...", IDC_COLOR_PICK, 156, 99, 48, 16
+                    BS_AUTORADIOBUTTON, 24, 194, 66, 11
+    EDITTEXT        IDC_COLOR_EDIT, 94, 192, 54, 14, ES_AUTOHSCROLL | ES_UPPERCASE
+    PUSHBUTTON      "Pick...", IDC_COLOR_PICK, 154, 191, 48, 16
+
     CONTROL         "Start ClearTaskbar with Windows", IDC_STARTUP, "Button",
-                    BS_AUTOCHECKBOX | WS_GROUP | WS_TABSTOP, 12, 126, 212, 11
-    LTEXT           "Changes take effect immediately. No background process is left running.",
-                    -1, 12, 142, 212, 20
-    DEFPUSHBUTTON   "Apply", IDOK, 122, 162, 50, 16
-    PUSHBUTTON      "Cancel", IDCANCEL, 174, 162, 50, 16
+                    BS_AUTOCHECKBOX | WS_GROUP | WS_TABSTOP, 12, 220, 240, 11
+    LTEXT           "Apply changes immediately. Nothing is left running in the background.",
+                    -1, 12, 238, 240, 20
+
+    DEFPUSHBUTTON   "Apply", IDOK, 150, 268, 48, 16
+    PUSHBUTTON      "Cancel", IDCANCEL, 202, 268, 50, 16
 END

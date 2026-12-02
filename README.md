@@ -1,50 +1,49 @@
 # ClearTaskbar
 
-A tiny Windows 11 tool that makes the taskbar **completely see-through** and removes the
-**1px separator line** along its top edge - and gives the window that pops up when you hover a
-taskbar button a background of your choice: clear, OLED black, the Windows accent colour, or a
-custom colour.
+A small Windows 11 utility for the taskbar: make it **fully see-through** (or give it a colour
+and opacity), remove the **1px separator line** along its top edge, and style the background of
+the window that pops up when you hover a taskbar button.
 
 Windows 11 has no setting for any of this. The taskbar is drawn by XAML and paints its own opaque
-background plus a border, so ClearTaskbar clears both layers it is painted on, applies the result,
+background plus a border, so ClearTaskbar styles both layers it is painted on, applies the result,
 and exits. There is no tray icon, no service, and no extra process left running.
 
 ## What it does
 
-- **Taskbar background:** fully transparent - wallpaper, or the window behind it, shows through,
-  including on secondary monitors.
-- **Top separator line:** removed, both the XAML stroke and the 1px window border Windows draws.
-- **Thumbnail preview window:** one of four backgrounds (see below). The previews themselves keep
-  working exactly as before.
+- **Taskbar background:** fully clear, or a solid colour at any opacity - on every monitor.
+- **Top separator line:** removed (both the XAML stroke and the 1px window border), or kept, as
+  you prefer.
+- **Hover preview window:** clear, OLED black, the Windows accent colour, or a custom colour. The
+  previews themselves keep working exactly as before.
 - **Exit behaviour:** applies once and terminates; it is registered to run once per login, so it
   costs nothing while you work.
 
 ## First run: the menu
 
-Run `ClearTaskbar.exe` (or `Setup.bat`) the first time and a small dialog appears:
+Run `ClearTaskbar.exe` (or `Setup.bat`) the first time and a small dark dialog appears:
 
 ```
-Taskbar itself: fully clear (always)
+Taskbar background
+  ( ) Fully clear (see-through)
+  ( ) Colour: [ 000000 ] [Pick...]     Opacity: [ 0 ] %
+  [x] Remove the top separator line
 
-Preview window background
-  ( ) Clear (see-through)
-  ( ) OLED black (#000000)
-  ( ) Follow the Windows accent colour
-  ( ) Custom colour: [ 000000 ] [ Pick... ]
+Hover preview background
+  ( ) Clear   ( ) OLED black   ( ) Accent colour   ( ) Custom [hex] [Pick...]
 
-[x] Start ClearTaskbar with Windows
-
-                            [ Apply ]  [ Cancel ]
+[ ] Start ClearTaskbar with Windows
+                                     [ Apply ]  [ Cancel ]
 ```
 
-Pick a style, press **Apply** - the look is applied immediately and, with the checkbox on, the
-login entry is written. The menu only appears while nothing has been chosen yet; after that a
-plain run of the exe just applies and exits. `--setup` reopens it at any time.
+Press **Apply** and the look is applied immediately. The checkbox reflects whether ClearTaskbar is
+actually registered to start with Windows, so unchecking it really removes the login entry and it
+stays unchecked next time. The menu only opens on its own while nothing has been configured yet;
+after that a plain run of the exe just applies and exits. `--setup` reopens it at any time.
 
 ## How it works
 
 The taskbar is a normal Win32 window (`Shell_TrayWnd`, plus `Shell_SecondaryTrayWnd` per extra
-monitor) whose client area is a XAML island. Making it disappear therefore takes two steps.
+monitor) whose client area is a XAML island. Styling it therefore takes two steps.
 
 ### 1. Window level (`ClearTaskbar.exe`)
 
@@ -52,9 +51,9 @@ For every taskbar window:
 
 - `SetWindowCompositionAttribute` with `ACCENT_ENABLE_TRANSPARENTGRADIENT` and a fully
   transparent colour, so the window itself is per-pixel transparent instead of painting an
-  opaque backdrop behind the cleared XAML.
-- `DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE)`, which removes the 1px
-  DWM border - that border is what is left of the separator line once the XAML stroke is gone.
+  opaque backdrop behind the XAML.
+- `DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE)` when the separator line is
+  set to be removed - that 1px DWM border is what is left of it once the XAML stroke is gone.
 
 ### 2. XAML level (`taptb.dll`, inside `explorer.exe`)
 
@@ -70,11 +69,17 @@ Taskbar.TaskbarFrame
 ```
 
 `taptb.dll` attaches to **XAML diagnostics** (the same interface Visual Studio's Live Visual
-Tree uses), subscribes to visual-tree changes, and sets `Opacity = 0` on `BackgroundControl` and
-on both rectangles. Elements are re-sent as `Add` mutations whenever the shell rebuilds the
-taskbar, so it re-applies itself instead of relying on a timer.
+Tree uses), subscribes to visual-tree changes, then:
 
-### 3. The thumbnail preview window
+- `BackgroundFill`: at 0% opacity the fill is hidden (fully clear); above that it gets a solid
+  `SolidColorBrush` in the chosen colour with that opacity as its alpha.
+- `BackgroundStroke`: hidden when the separator should go, left alone when it should stay.
+- `BackgroundControl`: hidden only in fully-clear mode, so nothing is painted behind the fill.
+
+Elements are re-sent as `Add` mutations whenever the shell rebuilds the taskbar, so the styles are
+re-applied instead of relying on a timer.
+
+### 3. The hover preview window
 
 That popup reuses the same element names one level deeper:
 
@@ -82,20 +87,21 @@ That popup reuses the same element names one level deeper:
 Taskbar.TaskbarBackground#HoverFlyoutBackgroundControl > Grid > Rectangle#BackgroundFill
 ```
 
-The TAP spots it by walking up the ancestor chain for a `*Flyout*` name (the inner `Grid` has no
-name of its own), then styles that fill from the stored choice:
+The TAP tells the two apart by walking the parent chain for a `*Flyout*` name. The chain comes
+from the `ParentChildRelation` the diagnostics API reports with every element, because
+`FrameworkElement.Parent` is null for elements created inside templates - that is what made
+earlier versions clear the preview fill by mistake. The preview fill then gets:
 
-| Style | What happens to the fill |
+| Style | What happens |
 | --- | --- |
-| Clear | `Opacity = 0` - see-through, like the taskbar |
-| OLED black | solid `SolidColorBrush` `#000000` |
-| Windows accent | solid brush in the current accent colour, read from `HKCU\Software\Microsoft\Windows\DWM` (`AccentColor`, then `ColorizationColor`) |
-| Custom | solid brush in the `#RRGGBB` you entered |
+| Clear | `Opacity = 0` |
+| OLED black | solid `#000000` |
+| Windows accent | solid brush in the current accent, read from `HKCU\Software\Microsoft\Windows\DWM` (`AccentColor`, then `ColorizationColor`) |
+| Custom | solid `#RRGGBB` |
 
-The brush is created inside explorer's own XAML runtime, on its UI thread, so it behaves like a
-brush Windows itself set. The choice is read each time a preview appears, which is why a new
-colour shows up on the very next hover - and why the accent style follows the accent when you
-change it.
+Brushes are created inside explorer's own XAML runtime, on its UI thread, so they behave like
+brushes Windows itself set. Settings are re-read whenever a preview appears, which is why a change
+shows up on the next hover and the accent style follows accent changes.
 
 ### Why the DLL is loaded from the inside
 
@@ -113,7 +119,7 @@ used here:
 4. Explorer creates the TAP object, `SetSite` receives `IXamlDiagnostics`, the visual tree is
    advised, and the elements above are styled - all on the UI thread, which XAML requires.
 
-Once attached, the DLL is pinned in explorer for the rest of that explorer session; the host
+Once attached, the DLL stays pinned in explorer for the rest of that explorer session; the host
 exits immediately after.
 
 ### Overhead
@@ -127,7 +133,7 @@ visual-tree callback with no timers, no polling, no IPC, and no separate process
 | File | Purpose |
 | --- | --- |
 | `ClearTaskbar.cpp` | Host: setup menu, window-level transparency, hook-based loading of the DLL, login entry, logging |
-| `tap.cpp` | `taptb.dll`: the XAML diagnostics TAP that clears the taskbar and styles the preview fill |
+| `tap.cpp` | `taptb.dll`: the XAML diagnostics TAP that styles the taskbar and the preview fill |
 | `ClearTaskbar.rc`, `resource.h` | The setup dialog |
 | `build.bat` | Builds both binaries plus the dialog with MSVC (finds Visual Studio itself) |
 | `Setup.bat` | Opens the setup menu |
@@ -137,23 +143,33 @@ visual-tree callback with no timers, no polling, no IPC, and no separate process
 ## Command line
 
 ```
-ClearTaskbar.exe                        apply now; ask for the preview style the first time
-ClearTaskbar.exe --setup                show the setup menu
-ClearTaskbar.exe --preview clear        preview window see-through
-ClearTaskbar.exe --preview black        preview window OLED black
-ClearTaskbar.exe --preview accent       preview window in the Windows accent colour
-ClearTaskbar.exe --preview 101010       preview window in a custom colour
-ClearTaskbar.exe --install              apply and confirm (used by "Enable startup.bat")
-ClearTaskbar.exe --uninstall            remove the login entry
-ClearTaskbar.exe --startup              what the login entry runs: apply, never ask
+ClearTaskbar.exe                          apply now; open the menu the first time
+ClearTaskbar.exe --setup                  show the setup menu
+ClearTaskbar.exe --taskbar clear          taskbar fully see-through
+ClearTaskbar.exe --taskbar 202020         taskbar in a solid colour
+ClearTaskbar.exe --opacity 60             opacity of that colour, 0-100
+ClearTaskbar.exe --separator off          keep the top separator line
+ClearTaskbar.exe --preview clear          hover preview see-through
+ClearTaskbar.exe --preview black          hover preview OLED black
+ClearTaskbar.exe --preview accent         hover preview in the Windows accent colour
+ClearTaskbar.exe --preview 101010         hover preview in a custom colour
+ClearTaskbar.exe --install                apply and confirm (used by "Enable startup.bat")
+ClearTaskbar.exe --uninstall              remove the login entry
+ClearTaskbar.exe --startup                what the login entry runs: apply, never ask
 ```
 
-Settings live in `HKCU\Software\ClearTaskbar` (`PreviewMode`, `PreviewColor`) and the login entry
-is a plain per-user value in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` - no admin
-rights, no service, no scheduled task. The entry is rewritten automatically if the folder moves,
-and `--startup` means a login never pops the menu up.
+Settings live in `HKCU\Software\ClearTaskbar` (`TaskbarColor`, `TaskbarOpacity`,
+`RemoveSeparator`, `PreviewMode`, `PreviewColor`) and the login entry is a plain per-user value in
+`HKCU\Software\Microsoft\Windows\CurrentVersion\Run` - no admin rights, no service, no scheduled
+task. The entry is rewritten automatically if the folder moves, and `--startup` means a login
+never pops the menu up.
 
 A short log is written to `%TEMP%\ClearTaskbar.log` on every run.
+
+## Download
+
+Grab the zip from the [latest release](https://github.com/neonekki/ClearTaskbar/releases/latest)
+and extract it - `ClearTaskbar.exe` and `taptb.dll` must stay in the same folder.
 
 ## Build
 

@@ -1,12 +1,13 @@
 // taptb.dll - XAML diagnostics TAP. It is loaded INTO explorer.exe (by ClearTaskbar.exe,
-// through a WH_CALLWNDPROC hook) and it is the piece that actually clears the taskbar:
+// through a WH_CALLWNDPROC hook) and it is the piece that actually styles the taskbar:
 //
 //   Taskbar.TaskbarFrame > Grid#RootGrid > Taskbar.TaskbarBackground#BackgroundControl > Grid
 //       > Rectangle#BackgroundFill     <- the taskbar background
 //       > Rectangle#BackgroundStroke   <- the 1px separator line on top
 //
-// Both are set to Opacity 0, and the BackgroundControl itself too, so the XAML layer draws
-// nothing and the taskbar window (made transparent by ClearTaskbar.exe) shows the desktop.
+// The fill is either cleared or painted with a colour + opacity, the stroke is cleared unless
+// the user wants to keep the separator line, and the hover-preview flyout gets one of four
+// backgrounds instead of being cleared.
 //
 // Why the DLL does the attaching itself: InitializeXamlDiagnosticsEx only works reliably when
 // it is called from *inside* the XAML process (that is what TranslucentTB and the Windhawk
@@ -33,22 +34,10 @@
 using Microsoft::WRL::ComPtr;
 using Microsoft::WRL::Wrappers::HStringReference;
 
-// ---------------------------------------------------------------------------------------------
-// Thumbnail preview background
-//
-// Windows 11 draws the taskbar thumbnail previews in the same XAML island, with the same
-// element names as the taskbar itself:
-//
-//   Taskbar.TaskbarBackground#HoverFlyoutBackgroundControl > Grid > Rectangle#BackgroundFill
-//
-// Zeroing that fill - which is what the taskbar's own fill gets - leaves the previews
-// see-through, so the flyout fill is coloured instead, pure black by default.
-// ---------------------------------------------------------------------------------------------
+// Settings shared with ClearTaskbar.exe through HKCU\Software\ClearTaskbar.
+static const wchar_t* kCfgKey = L"Software\\ClearTaskbar";
 
-class Tap;
-
-// Preview background styles, chosen in ClearTaskbar.exe's setup menu:
-//   0 clear (see-through)  1 OLED black  2 Windows accent  3 custom #RRGGBB
+// Preview background styles.
 static const DWORD kPreviewClear = 0;
 static const DWORD kPreviewBlack = 1;
 static const DWORD kPreviewAccent = 2;
@@ -74,24 +63,43 @@ static DWORD ReadAccentColor()
     return 0x000000;
 }
 
-static DWORD PreviewColorNow(DWORD* mode)
+struct Settings
 {
-    DWORD m = kPreviewBlack, rgb = 0;
-    if (!ReadDword(L"Software\\ClearTaskbar", L"PreviewMode", &m)) m = kPreviewBlack;
-    ReadDword(L"Software\\ClearTaskbar", L"PreviewColor", &rgb);
-    *mode = m;
+    DWORD taskbarColor = 0x000000;
+    DWORD taskbarOpacity = 0;          // percent; 0 means fully clear
+    bool  removeSeparator = true;
+    DWORD previewMode = kPreviewBlack;
+    DWORD previewColor = 0;
+};
 
-    switch (m)
+static Settings ReadSettings()
+{
+    Settings s;
+    ReadDword(kCfgKey, L"TaskbarColor", &s.taskbarColor);
+    if (!ReadDword(kCfgKey, L"TaskbarOpacity", &s.taskbarOpacity)) s.taskbarOpacity = 0;
+    if (s.taskbarOpacity > 100) s.taskbarOpacity = 100;
+
+    DWORD sep = 1;
+    if (ReadDword(kCfgKey, L"RemoveSeparator", &sep)) s.removeSeparator = sep != 0;
+
+    if (!ReadDword(kCfgKey, L"PreviewMode", &s.previewMode)) s.previewMode = kPreviewBlack;
+    ReadDword(kCfgKey, L"PreviewColor", &s.previewColor);
+    return s;
+}
+
+static DWORD PreviewColorOf(const Settings& s)
+{
+    switch (s.previewMode)
     {
     case kPreviewClear:  return 0;
     case kPreviewAccent: return ReadAccentColor();
-    case kPreviewCustom: return rgb & 0xFFFFFF;
+    case kPreviewCustom: return s.previewColor & 0xFFFFFF;
     default:             return 0x000000;
     }
 }
 
 // The brush has to be created inside explorer's XAML runtime, on its UI thread (we are on it).
-static ComPtr<ABI::Windows::UI::Xaml::Media::ISolidColorBrush> MakeSolidBrush(DWORD rgb)
+static ComPtr<ABI::Windows::UI::Xaml::Media::ISolidColorBrush> MakeSolidBrush(DWORD rgb, BYTE alpha)
 {
     ComPtr<ABI::Windows::UI::Xaml::Media::ISolidColorBrush> brush;
     ComPtr<IActivationFactory> factory;
@@ -102,7 +110,7 @@ static ComPtr<ABI::Windows::UI::Xaml::Media::ISolidColorBrush> MakeSolidBrush(DW
     if (FAILED(instance.As(&brush))) return brush;
 
     ABI::Windows::UI::Color c;
-    c.A = 0xFF;
+    c.A = alpha;
     c.R = (BYTE)((rgb >> 16) & 0xFF);
     c.G = (BYTE)((rgb >> 8) & 0xFF);
     c.B = (BYTE)(rgb & 0xFF);
@@ -110,11 +118,73 @@ static ComPtr<ABI::Windows::UI::Xaml::Media::ISolidColorBrush> MakeSolidBrush(DW
     return brush;
 }
 
-// Preview fills we have painted, so a second run of the exe can restyle them.
-static InstanceHandle g_previewHandles[16];
-static int g_previewCount = 0;
+// ---------------------------------------------------------------------------------------------
+// Parent links. FrameworkElement::Parent is null for elements created inside templates (the
+// flyout fill is one), so the ancestry comes from the ParentChildRelation the diagnostics API
+// hands us with every Add instead.
+// ---------------------------------------------------------------------------------------------
+static const int kMaxLinks = 2048;
+static InstanceHandle g_linkChild[kMaxLinks];
+static InstanceHandle g_linkParent[kMaxLinks];
+static int g_linkCount = 0;
+static int g_linkNext = 0;
 
-static Tap* g_instance = nullptr;   // live TAP, so a second run can re-read the colour
+static void RememberLink(InstanceHandle child, InstanceHandle parent)
+{
+    if (!child) return;
+    for (int i = 0; i < g_linkCount; i++)
+        if (g_linkChild[i] == child) { g_linkParent[i] = parent; return; }
+
+    if (g_linkCount < kMaxLinks)
+    {
+        g_linkChild[g_linkCount] = child;
+        g_linkParent[g_linkCount] = parent;
+        g_linkCount++;
+        return;
+    }
+    g_linkChild[g_linkNext] = child;
+    g_linkParent[g_linkNext] = parent;
+    g_linkNext = (g_linkNext + 1) % kMaxLinks;
+}
+
+static InstanceHandle ParentOf(InstanceHandle child)
+{
+    for (int i = 0; i < g_linkCount; i++)
+        if (g_linkChild[i] == child) return g_linkParent[i];
+    return 0;
+}
+
+// Elements we have styled, so a second run of the exe can restyle them without a restart.
+static const int kSlots = 16;
+struct HandleList
+{
+    InstanceHandle h[kSlots];
+    int n = 0;
+};
+static HandleList g_taskbarControls;
+static HandleList g_taskbarFills;
+static HandleList g_taskbarStrokes;
+static HandleList g_previewFills;
+
+static void Remember(IXamlDiagnostics* diag, HandleList& list, InstanceHandle h)
+{
+    for (int i = 0; i < list.n; i++)
+        if (list.h[i] == h) return;
+
+    if (list.n < kSlots) { list.h[list.n++] = h; return; }
+
+    ComPtr<IInspectable> probe;
+    for (int i = 0; i < list.n; i++)
+        if (FAILED(diag->GetIInspectableFromHandle(list.h[i], probe.GetAddressOf())))
+        {
+            list.h[i] = h;              // a closed flyout's slot: reuse it
+            return;
+        }
+}
+
+class Tap;
+
+static Tap* g_instance = nullptr;   // live TAP, so a second run can restyle
 
 // {5C0B6A4E-8B0E-4B1D-9E6F-2F1A7D3C9A11}  (must match ClearTaskbar.cpp)
 static const CLSID CLSID_TaskbarTap =
@@ -153,14 +223,7 @@ static void SignalReady()
     CloseHandle(ev);
 }
 
-static void TapLogW(const wchar_t* fmt, const wchar_t* a, const wchar_t* b)
-{
-    wchar_t wide[512];
-    _snwprintf_s(wide, _countof(wide), _TRUNCATE, fmt, a, b);
-    char utf8[1024] = {};
-    WideCharToMultiByte(CP_UTF8, 0, wide, -1, utf8, sizeof(utf8), nullptr, nullptr);
-    TapLog("[tap] %s", utf8);
-}
+class Tap;
 
 class Tap final : public IObjectWithSite, public IVisualTreeServiceCallback2
 {
@@ -168,104 +231,138 @@ class Tap final : public IObjectWithSite, public IVisualTreeServiceCallback2
     ComPtr<IUnknown> m_site;
     ComPtr<IXamlDiagnostics> m_diag;
     ComPtr<IVisualTreeService> m_tree;
-    int m_hidden = 0;
+    int m_styled = 0;
+    int m_chainsLogged = 0;
 
-    // True when the element sits inside a taskbar flyout - the thumbnail previews live in
-    // Taskbar.TaskbarBackground#HoverFlyoutBackgroundControl > Grid > ...  The flyout's inner
-    // Grid has no name of its own, so the whole ancestor chain is checked, not just the parent.
-    bool AncestorIsFlyout(InstanceHandle h)
+    bool NameContains(InstanceHandle h, const wchar_t* needle)
     {
-        if (!h || !m_diag) return false;
         ComPtr<IInspectable> obj;
         if (FAILED(m_diag->GetIInspectableFromHandle(h, obj.GetAddressOf()))) return false;
-        ComPtr<ABI::Windows::UI::Xaml::IDependencyObject> node;
-        if (FAILED(obj.As(&node))) return false;
+        ComPtr<ABI::Windows::UI::Xaml::IFrameworkElement> fe;
+        if (FAILED(obj.As(&fe))) return false;
 
-        for (int depth = 0; depth < 12 && node; depth++)
+        HSTRING name = nullptr;
+        if (FAILED(fe->get_Name(&name)) || !name) return false;
+        UINT32 len = 0;
+        const wchar_t* raw = WindowsGetStringRawBuffer(name, &len);
+        const bool hit = raw && wcsstr(raw, needle) != nullptr;
+        WindowsDeleteString(name);
+        return hit;
+    }
+
+    // The hover-preview flyout draws its background with the same element names as the taskbar,
+    // inside ...#HoverFlyoutBackgroundControl > Grid. Walking up for a *Flyout* name is what
+    // separates the two.
+    bool AncestorIsFlyout(InstanceHandle h)
+    {
+        InstanceHandle p = ParentOf(h);
+        for (int depth = 0; depth < 16 && p; depth++)
         {
-            ComPtr<ABI::Windows::UI::Xaml::IFrameworkElement> fe;
-            if (FAILED(node.As(&fe))) return false;
-
-            HSTRING name = nullptr;
-            if (SUCCEEDED(fe->get_Name(&name)) && name)
-            {
-                UINT32 len = 0;
-                const wchar_t* raw = WindowsGetStringRawBuffer(name, &len);
-                const bool flyout = raw && wcsstr(raw, L"Flyout") != nullptr;
-                WindowsDeleteString(name);
-                if (flyout) return true;
-            }
-
-            ComPtr<ABI::Windows::UI::Xaml::IDependencyObject> parent;
-            if (FAILED(fe->get_Parent(parent.GetAddressOf()))) return false;
-            node = parent;
+            if (NameContains(p, L"Flyout")) return true;
+            p = ParentOf(p);
         }
         return false;
     }
 
-    // Style the preview flyout's background according to the setup menu.
-    void ApplyPreviewBrush(InstanceHandle h)
-    {
-        ComPtr<IInspectable> obj;
-        if (FAILED(m_diag->GetIInspectableFromHandle(h, obj.GetAddressOf()))) return;
-
-        DWORD mode = kPreviewBlack;
-        const DWORD rgb = PreviewColorNow(&mode);
-
-        if (mode == kPreviewClear)
-        {
-            ComPtr<ABI::Windows::UI::Xaml::IUIElement> ui;
-            if (SUCCEEDED(obj.As(&ui))) ui->put_Opacity(0.0);
-            TapLog("[tap] preview background: clear");
-            return;
-        }
-
-        ComPtr<ABI::Windows::UI::Xaml::Shapes::IShape> shape;
-        if (FAILED(obj.As(&shape))) return;
-
-        ComPtr<ABI::Windows::UI::Xaml::Media::ISolidColorBrush> brush = MakeSolidBrush(rgb);
-        if (!brush) { TapLog("[tap] preview: could not create a solid brush"); return; }
-
-        ComPtr<ABI::Windows::UI::Xaml::Media::IBrush> asBrush;
-        brush.As(&asBrush);
-        if (FAILED(shape->put_Fill(asBrush.Get())))
-        {
-            TapLog("[tap] preview: put_Fill failed");
-            return;
-        }
-
-        ComPtr<ABI::Windows::UI::Xaml::IUIElement> ui;
-        if (SUCCEEDED(obj.As(&ui))) ui->put_Opacity(1.0);
-        TapLog("[tap] preview background: #%06X (%s)", (unsigned)(rgb & 0xFFFFFFu),
-               mode == kPreviewAccent ? "accent" : mode == kPreviewCustom ? "custom" : "oled black");
-    }
-
-    // Keep the handle so a re-run of the exe can restyle a flyout that is still open.
-    void RememberPreviewFill(InstanceHandle h)
-    {
-        for (int i = 0; i < g_previewCount; i++)
-            if (g_previewHandles[i] == h) return;
-
-        ComPtr<IInspectable> probe;
-        for (int i = 0; i < g_previewCount; i++)
-            if (FAILED(m_diag->GetIInspectableFromHandle(g_previewHandles[i], probe.GetAddressOf())))
-            {
-                g_previewHandles[i] = h;               // a closed flyout's slot: reuse it
-                return;
-            }
-        if (g_previewCount < (int)_countof(g_previewHandles)) g_previewHandles[g_previewCount++] = h;
-    }
-
-    bool Zero(InstanceHandle h, const wchar_t* name, const wchar_t* type)
+    bool SetOpacity(InstanceHandle h, double v)
     {
         ComPtr<IInspectable> obj;
         if (FAILED(m_diag->GetIInspectableFromHandle(h, obj.GetAddressOf()))) return false;
         ComPtr<ABI::Windows::UI::Xaml::IUIElement> ui;
         if (FAILED(obj.As(&ui))) return false;
-        if (FAILED(ui->put_Opacity(0.0))) return false;
-        ++m_hidden;
-        TapLogW(L"hid %ls (%ls)", name, type);
+        return SUCCEEDED(ui->put_Opacity(v));
+    }
+
+    bool PaintSolid(InstanceHandle h, DWORD rgb, BYTE alpha)
+    {
+        ComPtr<IInspectable> obj;
+        if (FAILED(m_diag->GetIInspectableFromHandle(h, obj.GetAddressOf()))) return false;
+        ComPtr<ABI::Windows::UI::Xaml::Shapes::IShape> shape;
+        if (FAILED(obj.As(&shape))) return false;
+
+        ComPtr<ABI::Windows::UI::Xaml::Media::ISolidColorBrush> brush = MakeSolidBrush(rgb, alpha);
+        if (!brush) { TapLog("[tap] could not create a solid brush"); return false; }
+
+        ComPtr<ABI::Windows::UI::Xaml::Media::IBrush> asBrush;
+        brush.As(&asBrush);
+        if (FAILED(shape->put_Fill(asBrush.Get()))) { TapLog("[tap] put_Fill failed"); return false; }
+
+        ComPtr<ABI::Windows::UI::Xaml::IUIElement> ui;
+        if (SUCCEEDED(obj.As(&ui))) ui->put_Opacity(1.0);
         return true;
+    }
+
+    // Diagnostics only: shows what the parent links resolve to, so a misdetected flyout is
+    // visible in %TEMP%\ClearTaskbar.log.
+    void LogChain(InstanceHandle h)
+    {
+        char line[320] = {};
+        size_t used = 0;
+        for (InstanceHandle p = ParentOf(h); p; p = ParentOf(p))
+        {
+            wchar_t name[96] = L"(unnamed)";
+            ComPtr<IInspectable> obj;
+            ComPtr<ABI::Windows::UI::Xaml::IFrameworkElement> fe;
+            if (SUCCEEDED(m_diag->GetIInspectableFromHandle(p, obj.GetAddressOf())) &&
+                SUCCEEDED(obj.As(&fe)))
+            {
+                HSTRING s = nullptr;
+                if (SUCCEEDED(fe->get_Name(&s)) && s)
+                {
+                    UINT32 len = 0;
+                    const wchar_t* raw = WindowsGetStringRawBuffer(s, &len);
+                    if (raw && len) wcsncpy_s(name, raw, _TRUNCATE);
+                    WindowsDeleteString(s);
+                }
+            }
+
+            char narrow[128] = {};
+            WideCharToMultiByte(CP_UTF8, 0, name, -1, narrow, sizeof(narrow), nullptr, nullptr);
+            used += (size_t)snprintf(line + used, sizeof(line) - used, "%s%s", used ? " <- " : "", narrow);
+            if (used >= sizeof(line) - 1) break;
+        }
+        TapLog("[tap] ancestry: %s", used ? line : "(none)");
+    }
+
+    void StyleTaskbarControl(InstanceHandle h, const Settings& s)
+    {
+        SetOpacity(h, s.taskbarOpacity == 0 ? 0.0 : 1.0);
+        TapLog("[tap] taskbar background control: %s",
+               s.taskbarOpacity == 0 ? "hidden" : "visible");
+    }
+
+    void StyleTaskbarFill(InstanceHandle h, const Settings& s)
+    {
+        if (s.taskbarOpacity == 0) { SetOpacity(h, 0.0); return; }
+
+        const BYTE alpha = (BYTE)((s.taskbarOpacity * 255) / 100);
+        PaintSolid(h, s.taskbarColor, alpha);
+        ++m_styled;
+        TapLog("[tap] taskbar fill #%06X at %lu%%", (unsigned)(s.taskbarColor & 0xFFFFFFu),
+               (unsigned)s.taskbarOpacity);
+    }
+
+    void StyleTaskbarStroke(InstanceHandle h, const Settings& s)
+    {
+        SetOpacity(h, s.removeSeparator ? 0.0 : 1.0);
+        TapLog("[tap] separator line: %s", s.removeSeparator ? "removed" : "kept");
+    }
+
+    void StylePreviewFill(InstanceHandle h, const Settings& s)
+    {
+        if (s.previewMode == kPreviewClear)
+        {
+            SetOpacity(h, 0.0);
+            TapLog("[tap] preview background: clear");
+            return;
+        }
+
+        const DWORD rgb = PreviewColorOf(s);
+        PaintSolid(h, rgb, 0xFF);
+        ++m_styled;
+        TapLog("[tap] preview background: #%06X (%s)", (unsigned)(rgb & 0xFFFFFFu),
+               s.previewMode == kPreviewAccent ? "accent"
+             : s.previewMode == kPreviewCustom ? "custom" : "oled black");
     }
 
 public:
@@ -306,7 +403,7 @@ public:
 
         // Replays the existing tree as Add mutations, then keeps new elements coming.
         hr = m_tree->AdviseVisualTreeChange(this);
-        TapLog("[tap] advise hr=0x%08X, hid %d element(s)", (unsigned)hr, m_hidden);
+        TapLog("[tap] advise hr=0x%08X, styled %d element(s)", (unsigned)hr, m_styled);
         SignalReady();
         return hr;
     }
@@ -315,12 +412,20 @@ public:
         return m_site ? m_site->QueryInterface(riid, ppv) : E_FAIL;
     }
 
-    // Called when the exe runs again while this TAP is still attached, so a changed
-    // --preview-color takes effect on the flyouts that already exist.
-    void RefreshPreview()
+    // Called when the exe runs again while this TAP is still attached, so changed settings take
+    // effect without an explorer restart.
+    void RefreshStyles()
     {
-        for (int i = 0; i < g_previewCount; i++) ApplyPreviewBrush(g_previewHandles[i]);
-        TapLog("[tap] preview style re-applied to %d fill(s)", g_previewCount);
+        const Settings s = ReadSettings();
+
+        for (int i = 0; i < g_taskbarControls.n; i++) StyleTaskbarControl(g_taskbarControls.h[i], s);
+        for (int i = 0; i < g_taskbarFills.n; i++) StyleTaskbarFill(g_taskbarFills.h[i], s);
+        for (int i = 0; i < g_taskbarStrokes.n; i++) StyleTaskbarStroke(g_taskbarStrokes.h[i], s);
+        for (int i = 0; i < g_previewFills.n; i++) StylePreviewFill(g_previewFills.h[i], s);
+
+        TapLog("[tap] settings re-applied: taskbar %s, separator %s, preview mode %lu",
+               s.taskbarOpacity == 0 ? "clear" : "coloured",
+               s.removeSeparator ? "removed" : "kept", (unsigned)s.previewMode);
     }
 
     // IVisualTreeServiceCallback
@@ -329,27 +434,46 @@ public:
         if ((int)type != 0) return S_OK;              // 0 == Add
         if (!el.Handle || !el.Name || !el.Type) return S_OK;
 
-        const bool flyout = AncestorIsFlyout(rel.Parent ? rel.Parent : el.Handle);
+        RememberLink(el.Handle, rel.Parent);
 
-        // The taskbar background control: clearing it takes the fill and the stroke with it.
+        const bool flyout = AncestorIsFlyout(el.Handle);
+        if (m_chainsLogged < 8 &&
+            (wcscmp(el.Name, L"BackgroundFill") == 0 || wcscmp(el.Name, L"BackgroundControl") == 0))
+        {
+            TapLog("%s %ls:", flyout ? "flyout" : "taskbar", el.Name);
+            LogChain(el.Handle);
+            ++m_chainsLogged;
+        }
+
+        // The background control: opaque holder of the fill and the stroke.
         if (wcscmp(el.Name, L"BackgroundControl") == 0 && wcsstr(el.Type, L"TaskbarBackground") != nullptr)
         {
-            if (!flyout) Zero(el.Handle, el.Name, el.Type);
+            if (flyout) return S_OK;
+            Remember(m_diag.Get(), g_taskbarControls, el.Handle);
+            StyleTaskbarControl(el.Handle, ReadSettings());
             return S_OK;
         }
 
-        // Fallback / older builds: the background rectangles themselves. The thumbnail-preview
-        // flyout draws the same names, and clearing it there left the previews see-through, so
-        // its fill is given a solid colour instead (pure black unless --preview-color says so).
-        if (wcsstr(el.Type, L"Rectangle") != nullptr &&
-            (wcscmp(el.Name, L"BackgroundFill") == 0 || wcscmp(el.Name, L"BackgroundStroke") == 0))
+        if (wcsstr(el.Type, L"Rectangle") == nullptr) return S_OK;
+
+        if (wcscmp(el.Name, L"BackgroundFill") == 0)
         {
-            if (!flyout) Zero(el.Handle, el.Name, el.Type);
-            else if (wcscmp(el.Name, L"BackgroundFill") == 0)
+            const Settings s = ReadSettings();
+            if (flyout)
             {
-                RememberPreviewFill(el.Handle);
-                ApplyPreviewBrush(el.Handle);
+                Remember(m_diag.Get(), g_previewFills, el.Handle);
+                StylePreviewFill(el.Handle, s);
             }
+            else
+            {
+                Remember(m_diag.Get(), g_taskbarFills, el.Handle);
+                StyleTaskbarFill(el.Handle, s);
+            }
+        }
+        else if (wcscmp(el.Name, L"BackgroundStroke") == 0 && !flyout)
+        {
+            Remember(m_diag.Get(), g_taskbarStrokes, el.Handle);
+            StyleTaskbarStroke(el.Handle, ReadSettings());
         }
         return S_OK;
     }
@@ -393,9 +517,8 @@ static void TryStart()
 {
     if (InterlockedCompareExchange(&g_attached, 0, 0) != 0)
     {
-        // Already attached in this explorer session (the exe was run again): pick up a changed
-        // preview colour without needing an explorer restart.
-        if (g_instance) g_instance->RefreshPreview();
+        // Already attached in this explorer session (the exe was run again).
+        if (g_instance) g_instance->RefreshStyles();
         SignalReady();
         return;
     }

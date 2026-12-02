@@ -13,4 +13,14 @@
 #define IDC_COLOR_PICK          1008
 #define IDC_STARTUP             1009
 
+#define IDC_TASKBAR_GROUP       1010
+#define IDC_TASKBAR_CLEAR       1011
+#define IDC_TASKBAR_COLOR       1012
+#define IDC_TASKBAR_COLOR_EDIT  1013
+#define IDC_TASKBAR_COLOR_PICK  1014
+#define IDC_SEPARATOR           1015
+#define IDC_OPACITY_LABEL       1016
+#define IDC_OPACITY_EDIT        1017
+#define IDC_OPACITY_SUFFIX      1018
+
 #endif
