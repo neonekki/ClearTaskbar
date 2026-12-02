@@ -249,34 +249,43 @@ class Tap final : public IObjectWithSite, public IVisualTreeServiceCallback2
     int m_strokes = 0;
     int m_preview = 0;
 
-    bool NameContains(InstanceHandle h, const wchar_t* needle)
+    bool NameIs(InstanceHandle h, const wchar_t* name, bool exact)
     {
         ComPtr<IInspectable> obj;
         if (FAILED(m_diag->GetIInspectableFromHandle(h, obj.GetAddressOf()))) return false;
         ComPtr<ABI::Windows::UI::Xaml::IFrameworkElement> fe;
         if (FAILED(obj.As(&fe))) return false;
 
-        HSTRING name = nullptr;
-        if (FAILED(fe->get_Name(&name)) || !name) return false;
+        HSTRING s = nullptr;
+        if (FAILED(fe->get_Name(&s)) || !s) return false;
         UINT32 len = 0;
-        const wchar_t* raw = WindowsGetStringRawBuffer(name, &len);
-        const bool hit = raw && wcsstr(raw, needle) != nullptr;
-        WindowsDeleteString(name);
+        const wchar_t* raw = WindowsGetStringRawBuffer(s, &len);
+        const bool hit = raw && (exact ? wcscmp(raw, name) == 0 : wcsstr(raw, name) != nullptr);
+        WindowsDeleteString(s);
         return hit;
     }
 
-    // The hover-preview flyout draws its background with the same element names as the taskbar,
-    // inside ...#HoverFlyoutBackgroundControl > Grid. Walking up for a *Flyout* name is what
-    // separates the two.
-    bool AncestorIsFlyout(InstanceHandle h)
+    bool AncestorIs(InstanceHandle h, const wchar_t* name, bool exact)
     {
         InstanceHandle p = ParentOf(h);
         for (int depth = 0; depth < 16 && p; depth++)
         {
-            if (NameContains(p, L"Flyout")) return true;
+            if (NameIs(p, name, exact)) return true;
             p = ParentOf(p);
         }
         return false;
+    }
+
+    // The taskbar's fill and stroke live under Taskbar.TaskbarBackground#BackgroundControl. The
+    // hover-preview popup reuses the element names (BackgroundFill, BackgroundStroke) but its
+    // container is HoverFlyoutBackgroundControl - or, on some builds, something else again. So
+    // the exact "BackgroundControl" ancestor is the only reliable test: whatever is not under it
+    // belongs to a preview and must be coloured, never hidden.
+    bool UnderTaskbarBackground(InstanceHandle h)
+    {
+        // Both, so a preview popup that reuses the plain "BackgroundControl" name (without the
+        // taskbar's RootGrid above it) still lands on the preview side.
+        return AncestorIs(h, L"BackgroundControl", true) && AncestorIs(h, L"RootGrid", true);
     }
 
     bool SetOpacity(InstanceHandle h, double v)
@@ -330,8 +339,16 @@ class Tap final : public IObjectWithSite, public IVisualTreeServiceCallback2
 
     void StylePreviewFill(InstanceHandle h, const Settings& s)
     {
-        if (s.previewMode == kPreviewClear) SetOpacity(h, 0.0);
-        else PaintSolid(h, PreviewColorOf(s), 0xFF);
+        if (s.previewMode == kPreviewClear)
+        {
+            SetOpacity(h, 0.0);
+            TapLog("[tap] preview fill: clear");
+        }
+        else
+        {
+            const DWORD rgb = PreviewColorOf(s);
+            if (PaintSolid(h, rgb, 0xFF)) TapLog("[tap] preview fill: #%06X", (unsigned)(rgb & 0xFFFFFFu));
+        }
         ++m_preview;
     }
 
@@ -430,34 +447,35 @@ public:
         const bool isStroke = isRectangle && wcscmp(el.Name, L"BackgroundStroke") == 0;
         if (!isControl && !isFill && !isStroke) return S_OK;
 
-        const bool flyout = AncestorIsFlyout(el.Handle);
         const Settings s = ReadSettings();
+        const bool taskbar = isControl || UnderTaskbarBackground(el.Handle);
+        if (!taskbar && AncestorIs(el.Handle, L"BackgroundControl", true))
+            TapLog("[tap] fill under BackgroundControl without a RootGrid ancestor: preview");
 
         // The background control: opaque holder of the fill and the stroke.
         if (isControl)
         {
-            if (!flyout)
+            Remember(m_diag.Get(), g_taskbarControls, el.Handle);
+            StyleTaskbarControl(el.Handle, s);
+            return S_OK;
+        }
+
+        if (!taskbar)
+        {
+            if (isFill)
             {
-                Remember(m_diag.Get(), g_taskbarControls, el.Handle);
-                StyleTaskbarControl(el.Handle, s);
+                Remember(m_diag.Get(), g_previewFills, el.Handle);
+                StylePreviewFill(el.Handle, s);
             }
             return S_OK;
         }
 
         if (isFill)
         {
-            if (flyout)
-            {
-                Remember(m_diag.Get(), g_previewFills, el.Handle);
-                StylePreviewFill(el.Handle, s);
-            }
-            else
-            {
-                Remember(m_diag.Get(), g_taskbarFills, el.Handle);
-                StyleTaskbarFill(el.Handle, s);
-            }
+            Remember(m_diag.Get(), g_taskbarFills, el.Handle);
+            StyleTaskbarFill(el.Handle, s);
         }
-        else if (!flyout)
+        else
         {
             Remember(m_diag.Get(), g_taskbarStrokes, el.Handle);
             StyleTaskbarStroke(el.Handle, s);

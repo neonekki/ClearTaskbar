@@ -263,26 +263,43 @@ static bool g_startup = true;
 
 static HBRUSH g_darkBrush = nullptr;
 static const COLORREF kDarkBg = RGB(32, 32, 32);
-static const COLORREF kDarkText = RGB(238, 238, 238);
+static const COLORREF kDarkText = RGB(255, 255, 255);
 
+typedef BOOL (WINAPI* PFN_ALLOW_DARK)(HWND, BOOL);
+static PFN_ALLOW_DARK g_allowDark = nullptr;   // uxtheme ordinal 133, null when unavailable
+
+// The dark brushes are only used when the controls themselves really went dark; otherwise the
+// dialog stays on the normal light theme instead of ending up white-on-white.
 static void InitDarkMode()
 {
     HMODULE ux = LoadLibraryExW(L"uxtheme.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-    if (ux)
-    {
-        // Undocumented but long-stable: 135 = SetPreferredAppMode, 2 = ForceDark.
-        auto setPreferredAppMode = (int(WINAPI*)(int))GetProcAddress(ux, MAKEINTRESOURCEA(135));
-        if (setPreferredAppMode) setPreferredAppMode(2);
-    }
+    if (!ux) return;
+
+    // Undocumented but long-stable: 135 = SetPreferredAppMode, 133 = AllowDarkModeForWindow.
+    auto setPreferredAppMode = (int(WINAPI*)(int))GetProcAddress(ux, MAKEINTRESOURCEA(135));
+    g_allowDark = (PFN_ALLOW_DARK)GetProcAddress(ux, MAKEINTRESOURCEA(133));
+    if (!setPreferredAppMode || !g_allowDark) { g_allowDark = nullptr; return; }
+
+    setPreferredAppMode(2);                      // ForceDark
     g_darkBrush = CreateSolidBrush(kDarkBg);
+}
+
+static BOOL CALLBACK DarkenChild(HWND child, LPARAM)
+{
+    if (g_allowDark) g_allowDark(child, TRUE);   // per control, or the theme stays light
+    SetWindowTheme(child, L"DarkMode_Explorer", nullptr);
+    return TRUE;
 }
 
 static void DarkenDialog(HWND dlg)
 {
+    if (!g_darkBrush) return;
+
     const BOOL on = TRUE;
     DwmSetWindowAttribute(dlg, DWMWA_USE_IMMERSIVE_DARK_MODE, &on, sizeof(on));
-    // DarkMode_Explorer on the dialog is inherited by its standard controls.
+    if (g_allowDark) g_allowDark(dlg, TRUE);
     SetWindowTheme(dlg, L"DarkMode_Explorer", nullptr);
+    EnumChildWindows(dlg, DarkenChild, 0);
 }
 
 static void SetColourEdit(HWND dlg, int id, DWORD rgb)
@@ -299,19 +316,8 @@ static bool ReadColourEdit(HWND dlg, int id, DWORD* rgb)
     return ParseHex(hex, rgb);
 }
 
-static void SyncControls(HWND dlg)
-{
-    const bool taskbarColour = IsDlgButtonChecked(dlg, IDC_TASKBAR_COLOR) == BST_CHECKED;
-    EnableWindow(GetDlgItem(dlg, IDC_TASKBAR_COLOR_EDIT), taskbarColour);
-    EnableWindow(GetDlgItem(dlg, IDC_TASKBAR_COLOR_PICK), taskbarColour);
-    EnableWindow(GetDlgItem(dlg, IDC_OPACITY_LABEL), taskbarColour);
-    EnableWindow(GetDlgItem(dlg, IDC_OPACITY_EDIT), taskbarColour);
-    EnableWindow(GetDlgItem(dlg, IDC_OPACITY_SUFFIX), taskbarColour);
-
-    const bool custom = IsDlgButtonChecked(dlg, IDC_PREVIEW_CUSTOM) == BST_CHECKED;
-    EnableWindow(GetDlgItem(dlg, IDC_COLOR_EDIT), custom);
-    EnableWindow(GetDlgItem(dlg, IDC_COLOR_PICK), custom);
-}
+// Every control stays enabled on purpose: a greyed-out label is the one thing that is genuinely
+// hard to read on a dark dialog, and the radio buttons already say which field is in use.
 
 // Shared by both "Pick..." buttons: returns the chosen colour.
 static bool PickColour(HWND dlg, DWORD current, DWORD* chosen)
@@ -358,19 +364,29 @@ static INT_PTR CALLBACK SetupProc(HWND dlg, UINT msg, WPARAM wp, LPARAM)
         SetColourEdit(dlg, IDC_COLOR_EDIT, g_cfg.previewColor);
 
         CheckDlgButton(dlg, IDC_STARTUP, g_startup ? BST_CHECKED : BST_UNCHECKED);
-        SyncControls(dlg);
         return TRUE;
     }
 
     case WM_CTLCOLORDLG:
         return g_darkBrush ? (INT_PTR)g_darkBrush : FALSE;
 
-    case WM_CTLCOLORSTATIC:
-    case WM_CTLCOLORBTN:
+    case WM_CTLCOLOREDIT:
         if (g_darkBrush)
         {
             SetTextColor((HDC)wp, kDarkText);
             SetBkColor((HDC)wp, kDarkBg);
+            SetBkMode((HDC)wp, OPAQUE);
+            return (INT_PTR)g_darkBrush;
+        }
+        return FALSE;
+
+    case WM_CTLCOLORSTATIC:
+    case WM_CTLCOLORBTN:
+        if (g_darkBrush)
+        {
+            SetTextColor((HDC)wp, kDarkText);          // white labels on the dark background
+            SetBkColor((HDC)wp, kDarkBg);
+            SetBkMode((HDC)wp, TRANSPARENT);
             return (INT_PTR)g_darkBrush;
         }
         return FALSE;
@@ -384,7 +400,6 @@ static INT_PTR CALLBACK SetupProc(HWND dlg, UINT msg, WPARAM wp, LPARAM)
         case IDC_PREVIEW_BLACK:
         case IDC_PREVIEW_ACCENT:
         case IDC_PREVIEW_CUSTOM:
-            if (HIWORD(wp) == BN_CLICKED) SyncControls(dlg);
             return TRUE;
 
         case IDC_TASKBAR_COLOR_PICK:
@@ -396,7 +411,6 @@ static INT_PTR CALLBACK SetupProc(HWND dlg, UINT msg, WPARAM wp, LPARAM)
             {
                 SetColourEdit(dlg, IDC_TASKBAR_COLOR_EDIT, rgb);
                 CheckRadioButton(dlg, IDC_TASKBAR_CLEAR, IDC_TASKBAR_COLOR, IDC_TASKBAR_COLOR);
-                SyncControls(dlg);
             }
             return TRUE;
         }
@@ -410,7 +424,6 @@ static INT_PTR CALLBACK SetupProc(HWND dlg, UINT msg, WPARAM wp, LPARAM)
             {
                 SetColourEdit(dlg, IDC_COLOR_EDIT, rgb);
                 CheckRadioButton(dlg, IDC_PREVIEW_CLEAR, IDC_PREVIEW_CUSTOM, IDC_PREVIEW_CUSTOM);
-                SyncControls(dlg);
             }
             return TRUE;
         }
