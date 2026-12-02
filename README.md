@@ -90,7 +90,10 @@ Taskbar.TaskbarBackground#HoverFlyoutBackgroundControl > Grid > Rectangle#Backgr
 The TAP tells the two apart by walking the parent chain for a `*Flyout*` name. The chain comes
 from the `ParentChildRelation` the diagnostics API reports with every element, because
 `FrameworkElement.Parent` is null for elements created inside templates - that is what made
-earlier versions clear the preview fill by mistake. The preview fill then gets:
+earlier versions clear the preview fill by mistake. Those links live in a fixed-size
+open-addressing table (4096 slots, bounded probe), and the walk plus the registry read only
+happen for the handful of `Background*` elements rather than for every element in the tree.
+The preview fill then gets:
 
 | Style | What happens |
 | --- | --- |
@@ -148,7 +151,8 @@ ClearTaskbar.exe --setup                  show the setup menu
 ClearTaskbar.exe --taskbar clear          taskbar fully see-through
 ClearTaskbar.exe --taskbar 202020         taskbar in a solid colour
 ClearTaskbar.exe --opacity 60             opacity of that colour, 0-100
-ClearTaskbar.exe --separator off          keep the top separator line
+ClearTaskbar.exe --separator off          remove the top separator line (default)
+ClearTaskbar.exe --separator on           keep the top separator line
 ClearTaskbar.exe --preview clear          hover preview see-through
 ClearTaskbar.exe --preview black          hover preview OLED black
 ClearTaskbar.exe --preview accent         hover preview in the Windows accent colour

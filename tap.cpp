@@ -121,36 +121,49 @@ static ComPtr<ABI::Windows::UI::Xaml::Media::ISolidColorBrush> MakeSolidBrush(DW
 // ---------------------------------------------------------------------------------------------
 // Parent links. FrameworkElement::Parent is null for elements created inside templates (the
 // flyout fill is one), so the ancestry comes from the ParentChildRelation the diagnostics API
-// hands us with every Add instead.
+// hands us with every Add instead. This code runs inside explorer for every element of the
+// taskbar's tree, so the table is fixed-size open addressing with a bounded probe: O(1), no
+// allocations, no locks.
 // ---------------------------------------------------------------------------------------------
-static const int kMaxLinks = 2048;
-static InstanceHandle g_linkChild[kMaxLinks];
-static InstanceHandle g_linkParent[kMaxLinks];
-static int g_linkCount = 0;
-static int g_linkNext = 0;
+static const int kLinkSlots = 4096;          // power of two, ~64 KB of pointers
+static const int kLinkProbe = 16;            // bounded probe, keeps a miss cheap
+static InstanceHandle g_linkKey[kLinkSlots];
+static InstanceHandle g_linkValue[kLinkSlots];
+
+static inline unsigned LinkHash(InstanceHandle h)
+{
+    unsigned long long x = (unsigned long long)h;
+    x ^= x >> 33;
+    x *= 0xff51afd7ed558ccdULL;
+    x ^= x >> 33;
+    return (unsigned)x & (kLinkSlots - 1);
+}
 
 static void RememberLink(InstanceHandle child, InstanceHandle parent)
 {
     if (!child) return;
-    for (int i = 0; i < g_linkCount; i++)
-        if (g_linkChild[i] == child) { g_linkParent[i] = parent; return; }
 
-    if (g_linkCount < kMaxLinks)
+    const unsigned start = LinkHash(child);
+    unsigned i = start;
+    for (int probes = 0; probes < kLinkProbe; probes++, i = (i + 1) & (kLinkSlots - 1))
     {
-        g_linkChild[g_linkCount] = child;
-        g_linkParent[g_linkCount] = parent;
-        g_linkCount++;
-        return;
+        if (g_linkKey[i] == child) { g_linkValue[i] = parent; return; }
+        if (!g_linkKey[i]) { g_linkKey[i] = child; g_linkValue[i] = parent; return; }
     }
-    g_linkChild[g_linkNext] = child;
-    g_linkParent[g_linkNext] = parent;
-    g_linkNext = (g_linkNext + 1) % kMaxLinks;
+    g_linkKey[start] = child;                        // table crowded: drop one old entry
+    g_linkValue[start] = parent;
 }
 
 static InstanceHandle ParentOf(InstanceHandle child)
 {
-    for (int i = 0; i < g_linkCount; i++)
-        if (g_linkChild[i] == child) return g_linkParent[i];
+    if (!child) return 0;
+
+    unsigned i = LinkHash(child);
+    for (int probes = 0; probes < kLinkProbe; probes++, i = (i + 1) & (kLinkSlots - 1))
+    {
+        if (g_linkKey[i] == child) return g_linkValue[i];
+        if (!g_linkKey[i]) return 0;
+    }
     return 0;
 }
 
@@ -231,8 +244,10 @@ class Tap final : public IObjectWithSite, public IVisualTreeServiceCallback2
     ComPtr<IUnknown> m_site;
     ComPtr<IXamlDiagnostics> m_diag;
     ComPtr<IVisualTreeService> m_tree;
-    int m_styled = 0;
-    int m_chainsLogged = 0;
+    int m_controls = 0;
+    int m_fills = 0;
+    int m_strokes = 0;
+    int m_preview = 0;
 
     bool NameContains(InstanceHandle h, const wchar_t* needle)
     {
@@ -292,77 +307,32 @@ class Tap final : public IObjectWithSite, public IVisualTreeServiceCallback2
         return true;
     }
 
-    // Diagnostics only: shows what the parent links resolve to, so a misdetected flyout is
-    // visible in %TEMP%\ClearTaskbar.log.
-    void LogChain(InstanceHandle h)
-    {
-        char line[320] = {};
-        size_t used = 0;
-        for (InstanceHandle p = ParentOf(h); p; p = ParentOf(p))
-        {
-            wchar_t name[96] = L"(unnamed)";
-            ComPtr<IInspectable> obj;
-            ComPtr<ABI::Windows::UI::Xaml::IFrameworkElement> fe;
-            if (SUCCEEDED(m_diag->GetIInspectableFromHandle(p, obj.GetAddressOf())) &&
-                SUCCEEDED(obj.As(&fe)))
-            {
-                HSTRING s = nullptr;
-                if (SUCCEEDED(fe->get_Name(&s)) && s)
-                {
-                    UINT32 len = 0;
-                    const wchar_t* raw = WindowsGetStringRawBuffer(s, &len);
-                    if (raw && len) wcsncpy_s(name, raw, _TRUNCATE);
-                    WindowsDeleteString(s);
-                }
-            }
-
-            char narrow[128] = {};
-            WideCharToMultiByte(CP_UTF8, 0, name, -1, narrow, sizeof(narrow), nullptr, nullptr);
-            used += (size_t)snprintf(line + used, sizeof(line) - used, "%s%s", used ? " <- " : "", narrow);
-            if (used >= sizeof(line) - 1) break;
-        }
-        TapLog("[tap] ancestry: %s", used ? line : "(none)");
-    }
-
     void StyleTaskbarControl(InstanceHandle h, const Settings& s)
     {
         SetOpacity(h, s.taskbarOpacity == 0 ? 0.0 : 1.0);
-        TapLog("[tap] taskbar background control: %s",
-               s.taskbarOpacity == 0 ? "hidden" : "visible");
+        ++m_controls;
     }
 
     void StyleTaskbarFill(InstanceHandle h, const Settings& s)
     {
-        if (s.taskbarOpacity == 0) { SetOpacity(h, 0.0); return; }
-
-        const BYTE alpha = (BYTE)((s.taskbarOpacity * 255) / 100);
-        PaintSolid(h, s.taskbarColor, alpha);
-        ++m_styled;
-        TapLog("[tap] taskbar fill #%06X at %lu%%", (unsigned)(s.taskbarColor & 0xFFFFFFu),
-               (unsigned)s.taskbarOpacity);
+        if (s.taskbarOpacity == 0)
+            SetOpacity(h, 0.0);
+        else
+            PaintSolid(h, s.taskbarColor, (BYTE)((s.taskbarOpacity * 255) / 100));
+        ++m_fills;
     }
 
     void StyleTaskbarStroke(InstanceHandle h, const Settings& s)
     {
         SetOpacity(h, s.removeSeparator ? 0.0 : 1.0);
-        TapLog("[tap] separator line: %s", s.removeSeparator ? "removed" : "kept");
+        ++m_strokes;
     }
 
     void StylePreviewFill(InstanceHandle h, const Settings& s)
     {
-        if (s.previewMode == kPreviewClear)
-        {
-            SetOpacity(h, 0.0);
-            TapLog("[tap] preview background: clear");
-            return;
-        }
-
-        const DWORD rgb = PreviewColorOf(s);
-        PaintSolid(h, rgb, 0xFF);
-        ++m_styled;
-        TapLog("[tap] preview background: #%06X (%s)", (unsigned)(rgb & 0xFFFFFFu),
-               s.previewMode == kPreviewAccent ? "accent"
-             : s.previewMode == kPreviewCustom ? "custom" : "oled black");
+        if (s.previewMode == kPreviewClear) SetOpacity(h, 0.0);
+        else PaintSolid(h, PreviewColorOf(s), 0xFF);
+        ++m_preview;
     }
 
 public:
@@ -403,7 +373,18 @@ public:
 
         // Replays the existing tree as Add mutations, then keeps new elements coming.
         hr = m_tree->AdviseVisualTreeChange(this);
-        TapLog("[tap] advise hr=0x%08X, styled %d element(s)", (unsigned)hr, m_styled);
+
+        // One summary line: the log is the only trace we get out of explorer, and a line per
+        // element made it unreadable.
+        const Settings s = ReadSettings();
+        TapLog("[tap] attached hr=0x%08X: taskbar %s, separator %s, preview %s, %d element(s)",
+               (unsigned)hr,
+               s.taskbarOpacity == 0 ? "clear" : "coloured",
+               s.removeSeparator ? "removed" : "kept",
+               s.previewMode == kPreviewClear  ? "clear"
+             : s.previewMode == kPreviewAccent ? "accent"
+             : s.previewMode == kPreviewCustom ? "custom" : "oled black",
+               m_controls + m_fills + m_strokes + m_preview);
         SignalReady();
         return hr;
     }
@@ -423,9 +404,12 @@ public:
         for (int i = 0; i < g_taskbarStrokes.n; i++) StyleTaskbarStroke(g_taskbarStrokes.h[i], s);
         for (int i = 0; i < g_previewFills.n; i++) StylePreviewFill(g_previewFills.h[i], s);
 
-        TapLog("[tap] settings re-applied: taskbar %s, separator %s, preview mode %lu",
+        TapLog("[tap] settings re-applied: taskbar %s, separator %s, preview %s",
                s.taskbarOpacity == 0 ? "clear" : "coloured",
-               s.removeSeparator ? "removed" : "kept", (unsigned)s.previewMode);
+               s.removeSeparator ? "removed" : "kept",
+               s.previewMode == kPreviewClear  ? "clear"
+             : s.previewMode == kPreviewAccent ? "accent"
+             : s.previewMode == kPreviewCustom ? "custom" : "oled black");
     }
 
     // IVisualTreeServiceCallback
@@ -434,31 +418,34 @@ public:
         if ((int)type != 0) return S_OK;              // 0 == Add
         if (!el.Handle || !el.Name || !el.Type) return S_OK;
 
+        // Links are kept for every element (the ancestry of the ones we style runs through
+        // unnamed containers), but nothing else happens until a name we style shows up: the
+        // ancestor walk and the registry read are only paid for those few elements.
         RememberLink(el.Handle, rel.Parent);
 
+        const bool isControl = wcsstr(el.Type, L"TaskbarBackground") != nullptr &&
+                               wcscmp(el.Name, L"BackgroundControl") == 0;
+        const bool isRectangle = wcsstr(el.Type, L"Rectangle") != nullptr;
+        const bool isFill = isRectangle && wcscmp(el.Name, L"BackgroundFill") == 0;
+        const bool isStroke = isRectangle && wcscmp(el.Name, L"BackgroundStroke") == 0;
+        if (!isControl && !isFill && !isStroke) return S_OK;
+
         const bool flyout = AncestorIsFlyout(el.Handle);
-        if (m_chainsLogged < 8 &&
-            (wcscmp(el.Name, L"BackgroundFill") == 0 || wcscmp(el.Name, L"BackgroundControl") == 0))
-        {
-            TapLog("%s %ls:", flyout ? "flyout" : "taskbar", el.Name);
-            LogChain(el.Handle);
-            ++m_chainsLogged;
-        }
+        const Settings s = ReadSettings();
 
         // The background control: opaque holder of the fill and the stroke.
-        if (wcscmp(el.Name, L"BackgroundControl") == 0 && wcsstr(el.Type, L"TaskbarBackground") != nullptr)
+        if (isControl)
         {
-            if (flyout) return S_OK;
-            Remember(m_diag.Get(), g_taskbarControls, el.Handle);
-            StyleTaskbarControl(el.Handle, ReadSettings());
+            if (!flyout)
+            {
+                Remember(m_diag.Get(), g_taskbarControls, el.Handle);
+                StyleTaskbarControl(el.Handle, s);
+            }
             return S_OK;
         }
 
-        if (wcsstr(el.Type, L"Rectangle") == nullptr) return S_OK;
-
-        if (wcscmp(el.Name, L"BackgroundFill") == 0)
+        if (isFill)
         {
-            const Settings s = ReadSettings();
             if (flyout)
             {
                 Remember(m_diag.Get(), g_previewFills, el.Handle);
@@ -470,10 +457,10 @@ public:
                 StyleTaskbarFill(el.Handle, s);
             }
         }
-        else if (wcscmp(el.Name, L"BackgroundStroke") == 0 && !flyout)
+        else if (!flyout)
         {
             Remember(m_diag.Get(), g_taskbarStrokes, el.Handle);
-            StyleTaskbarStroke(el.Handle, ReadSettings());
+            StyleTaskbarStroke(el.Handle, s);
         }
         return S_OK;
     }

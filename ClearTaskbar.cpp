@@ -22,7 +22,7 @@
 //   ClearTaskbar.exe --preview <style>      clear | black | accent | RRGGBB
 //   ClearTaskbar.exe --taskbar <colour>     clear | RRGGBB
 //   ClearTaskbar.exe --opacity <0-100>      taskbar background opacity
-//   ClearTaskbar.exe --separator <on|off>   keep or remove the top separator line
+//   ClearTaskbar.exe --separator <on|off>   keep (on) or remove (off) the top separator line
 //   ClearTaskbar.exe --install              apply and confirm (used by "Enable startup.bat")
 //   ClearTaskbar.exe --uninstall            remove the login entry
 //   ClearTaskbar.exe --startup              what the login entry runs: apply, never ask
@@ -656,8 +656,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR cmdLine, int)
 
     if (ValueAfter(cmdLine, L"--separator", token, _countof(token)))
     {
-        cfg.removeSeparator = _wcsicmp(token, L"off") != 0;
-        anyCli = dirty = true;
+        // --separator on keeps the line, off removes it (which is also the default).
+        if (_wcsicmp(token, L"on") == 0) { cfg.removeSeparator = false; anyCli = dirty = true; }
+        else if (_wcsicmp(token, L"off") == 0) { cfg.removeSeparator = true; anyCli = dirty = true; }
+        else Log("ignoring --separator: use on or off");
     }
 
     // --- first run: ask once, unless the login entry or a flag already answered ----------
