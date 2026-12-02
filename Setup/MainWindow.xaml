@@ -1,0 +1,102 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Window
+    x:Class="ClearTaskbarSetup.MainWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="ClearTaskbar">
+
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel MaxWidth="560" Padding="28,24,28,28" Spacing="16">
+
+            <TextBlock Text="ClearTaskbar" FontSize="28" FontWeight="SemiBold" />
+            <TextBlock
+                Text="Fully clear the Windows 11 taskbar, keep or drop its top line, and choose what the hover preview shows."
+                TextWrapping="Wrap"
+                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+
+            <Border
+                CornerRadius="8"
+                Padding="20,16,20,16"
+                BorderThickness="1"
+                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
+                <StackPanel Spacing="10">
+                    <TextBlock Text="Taskbar background" FontSize="15" FontWeight="SemiBold" />
+                    <RadioButton
+                        x:Name="TaskbarClear"
+                        GroupName="taskbar"
+                        Content="Fully clear (see-through)"
+                        Checked="OnTaskbarModeChanged" />
+                    <RadioButton
+                        x:Name="TaskbarColour"
+                        GroupName="taskbar"
+                        Content="Colour"
+                        Checked="OnTaskbarModeChanged" />
+                    <StackPanel x:Name="ColourBox" Spacing="8" Visibility="Collapsed">
+                        <ColorPicker
+                            x:Name="Colour"
+                            IsAlphaEnabled="False"
+                            IsColorChannelTextInputVisible="False"
+                            IsHexInputVisible="True"
+                            IsMoreButtonVisible="False" />
+                        <TextBlock
+                            x:Name="OpacityLabel"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        <Slider
+                            x:Name="Opacity"
+                            Minimum="0"
+                            Maximum="100"
+                            StepFrequency="5"
+                            Width="300"
+                            ValueChanged="OnOpacityChanged" />
+                    </StackPanel>
+                    <ToggleSwitch
+                        x:Name="Separator"
+                        Header="Remove the top separator line"
+                        OnContent="On"
+                        OffContent="Off" />
+                </StackPanel>
+            </Border>
+
+            <Border
+                CornerRadius="8"
+                Padding="20,16,20,16"
+                BorderThickness="1"
+                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
+                <StackPanel Spacing="10">
+                    <TextBlock Text="Hover preview background" FontSize="15" FontWeight="SemiBold" />
+                    <RadioButton
+                        x:Name="PreviewClear"
+                        GroupName="preview"
+                        Content="Clear (see-through)" />
+                    <RadioButton
+                        x:Name="PreviewGray"
+                        GroupName="preview"
+                        Content="Windows default (grey)" />
+                    <TextBlock
+                        Text="The window that pops up when you hover a taskbar button."
+                        TextWrapping="Wrap"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                </StackPanel>
+            </Border>
+
+            <ToggleSwitch
+                x:Name="Startup"
+                Header="Start ClearTaskbar with Windows"
+                OnContent="On"
+                OffContent="Off"
+                Toggled="OnStartupToggled" />
+
+            <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+                <Button x:Name="Cancel" Content="Cancel" Click="OnCancel" />
+                <Button
+                    x:Name="Apply"
+                    Content="Apply"
+                    Style="{ThemeResource AccentButtonStyle}"
+                    Click="OnApply" />
+            </StackPanel>
+
+        </StackPanel>
+    </ScrollViewer>
+</Window>

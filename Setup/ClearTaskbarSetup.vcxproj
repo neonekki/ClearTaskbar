@@ -16,6 +16,9 @@
     <RootNamespace>ClearTaskbarSetup</RootNamespace>
     <ProjectName>ClearTaskbarSetup</ProjectName>
     <MinimalCoreWin>true</MinimalCoreWin>
+    <CppWinRTUsePrefixes>true</CppWinRTUsePrefixes>
+    <DefaultLanguage>en-US</DefaultLanguage>
+    <AppContainerApplication>false</AppContainerApplication>
     <WindowsAppSDKPackageVersion>2.7.0</WindowsAppSDKPackageVersion>
   </PropertyGroup>
 
@@ -36,10 +39,20 @@
 
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
 
+  <!-- The XAML compiler finds Windows.winmd through these two; the Windows App SDK targets otherwise
+       look them up in the registry, which newer SDKs no longer populate. -->
+  <PropertyGroup>
+    <WindowsSdkPath Condition="'$(WindowsSdkPath)' == '' and '$(WindowsSdkDir)' != ''">$(WindowsSdkDir)</WindowsSdkPath>
+    <WindowsSdkPath Condition="'$(WindowsSdkPath)' == ''">$(WindowsSDK_InstallDir)</WindowsSdkPath>
+  </PropertyGroup>
+
   <ItemDefinitionGroup>
     <ClCompile>
+      <AdditionalIncludeDirectories>$(ProjectDir);$(IntDir)GeneratedXaml\;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <LanguageStandard>stdcpp20</LanguageStandard>
       <ConformanceMode>true</ConformanceMode>
+      <PrecompiledHeader>Use</PrecompiledHeader>
+      <PrecompiledHeaderFile>pch.h</PrecompiledHeaderFile>
       <PreprocessorDefinitions>WIN32_LEAN_AND_MEAN;NOMINMAX;_UNICODE;UNICODE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
@@ -57,7 +70,65 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ClCompile Include="main.cpp" />
+    <ClInclude Include="pch.h" />
+    <ClInclude Include="App.xaml.h" />
+    <ClInclude Include="MainWindow.xaml.h" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ClCompile Include="pch.cpp">
+      <PrecompiledHeader>Create</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="App.xaml.cpp" />
+    <ClCompile Include="MainWindow.xaml.cpp" />
+    <ClCompile Include="$(GeneratedFilesDir)module.g.cpp" />
+  </ItemGroup>
+
+  <!-- C++ projects do not run the assembly resolver that hands the XAML compiler its references, so add
+       the Windows SDK metadata plus the WinUI metadata explicitly. Without the WinUI winmd the compiler
+       resolves Window to the UWP type instead of Microsoft.UI.Xaml.Window. -->
+  <PropertyGroup>
+    <ManagedAssembly>false</ManagedAssembly>
+    <!-- C++ projects have no IntermediateOutputPath, so the markup compiler would otherwise write its
+         generated headers to a project-relative folder that nothing includes. -->
+    <XamlGeneratedOutputPath>$(IntDir)GeneratedXaml\</XamlGeneratedOutputPath>
+  </PropertyGroup>
+
+  <!-- Visual Studio's native XAML build rules normally invoke these two passes; they are not part of this
+       installation, so drive the Windows App SDK passes directly. -->
+  <Target Name="_XamlCompile" BeforeTargets="ClCompile" DependsOnTargets="_AddXamlReferences;MarkupCompilePass1;MarkupCompilePass2">
+    <ItemGroup>
+      <ClCompile Include="$(XamlGeneratedOutputPath)*.g.cpp">
+        <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      </ClCompile>
+    </ItemGroup>
+  </Target>
+
+  <Target Name="_AddXamlReferences" BeforeTargets="MarkupCompilePass1;MarkupCompilePass2">
+    <ItemGroup>
+      <_WinUIWinmd Include="$(_WinUIMetadataFolder)Microsoft.UI.Xaml.winmd"
+                   Condition="Exists('$(_WinUIMetadataFolder)Microsoft.UI.Xaml.winmd')" />
+      <ReferencePath Include="@(_WinUIWinmd)" />
+      <WinMDReferenceToCompile Include="@(_WinUIWinmd)" />
+    </ItemGroup>
+    <Message Importance="high" Text="XAML metadata: @(_WinUIWinmd) | folder=$(_WinUIMetadataFolder) | cs=$([MSBuild]::Escape('@(CsWinRTInputs)'))" />
+  </Target>
+
+  <ItemGroup>
+    <Midl Include="MainWindow.idl" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ApplicationDefinition Include="App.xaml">
+      <Generator>MSBuild:Compile</Generator>
+      <XamlRuntime>$(DefaultXamlRuntime)</XamlRuntime>
+      <SubType>Designer</SubType>
+    </ApplicationDefinition>
+    <Page Include="MainWindow.xaml">
+      <Generator>MSBuild:Compile</Generator>
+      <XamlRuntime>$(DefaultXamlRuntime)</XamlRuntime>
+      <SubType>Designer</SubType>
+    </Page>
   </ItemGroup>
 
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

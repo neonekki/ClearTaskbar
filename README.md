@@ -18,14 +18,15 @@ and exits. There is no tray icon, no service, and no extra process left running.
 - **Exit behaviour:** applies once and terminates; it is registered to run once per login, so it
   costs nothing while you work.
 
-## First run: the menu
+## First run: the setup window
 
-Run `ClearTaskbar.exe` (or `Setup.bat`) the first time and a small dark dialog appears:
+Run `ClearTaskbar.exe` (or `ClearTaskbarSetup.exe`) the first time and a small dark WinUI 3 window
+appears:
 
 ```
 Taskbar background
   ( ) Fully clear (see-through)
-  ( ) Colour: [ 000000 ] [Pick...]     Opacity: [ 0 ] %
+  ( ) Colour: [colour picker]    Opacity: [slider] %
   [x] Remove the top separator line
 
 Hover preview background
@@ -38,7 +39,8 @@ Hover preview background
 Press **Apply** and the look is applied immediately. The checkbox reflects whether ClearTaskbar is
 actually registered to start with Windows, so unchecking it really removes the login entry and it
 stays unchecked next time. The menu only opens on its own while nothing has been configured yet;
-after that a plain run of the exe just applies and exits. `--setup` reopens it at any time.
+after that a plain run of the exe just applies and exits. `--setup` (or running `ClearTaskbarSetup.exe`)
+reopens it at any time.
 
 ## How it works
 
@@ -138,9 +140,7 @@ visual-tree callback with no timers, no polling, no IPC, and no separate process
 | --- | --- |
 | `ClearTaskbar.cpp` | Host: setup menu, window-level transparency, hook-based loading of the DLL, login entry, logging |
 | `tap.cpp` | `taptb.dll`: the XAML diagnostics TAP that styles the taskbar and the preview fill |
-| `ClearTaskbar.rc`, `resource.h` | The setup dialog |
-| `build.bat` | Builds both binaries plus the dialog with MSVC (finds Visual Studio itself) |
-| `Setup.bat` | Opens the setup menu |
+| `Setup/` | WinUI 3 setup app (`ClearTaskbarSetup.exe`): the primary setup window (dark, fluent) |
 | `Enable startup.bat` / `Disable startup.bat` | Add or remove the login entry without the menu |
 | `.gitignore` | Keeps build output out of the repo |
 
@@ -172,19 +172,29 @@ A short log is written to `%TEMP%\ClearTaskbar.log` on every run.
 ## Download
 
 Grab the zip from the [latest release](https://github.com/neonekki/ClearTaskbar/releases/latest)
-and extract it - `ClearTaskbar.exe` and `taptb.dll` must stay in the same folder.
+and extract it - `ClearTaskbar.exe`, `taptb.dll` and `ClearTaskbarSetup.exe` must stay in the same
+folder. `ClearTaskbarSetup.exe` is the primary setup window (run it directly, or run
+`ClearTaskbar.exe` / `ClearTaskbar.exe --setup` to open it).
 
 ## Build
 
-Open any command prompt (no Visual Studio developer prompt needed) and run:
+The setup window is a WinUI 3 app built with MSBuild (Visual Studio with the "Windows application
+development" workload + "C++ WinUI app development tools"):
 
 ```bat
-build.bat
+msbuild Setup\ClearTaskbarSetup.vcxproj -restore -p:Configuration=Release -p:Platform=x64
 ```
 
-It locates Visual Studio's x64 C++ tools and the Windows 10/11 SDK, compiles the dialog with
-`rc`, then produces `ClearTaskbar.exe` and `taptb.dll`. Both are x64 and use the static CRT, so no
-runtime is needed.
+The engine and its TAP are built with MSVC from a developer prompt:
+
+```bat
+rc /nologo /fo ClearTaskbar.res ClearTaskbar.rc
+cl /nologo /O1 /MT /GS- /EHsc /LD tap.cpp /Fe:taptb.dll /link /NODEFAULTLIB:MSVCRT user32.lib advapi32.lib RuntimeObject.lib WindowsApp.lib
+cl /nologo /O1 /MT /GS- /EHsc ClearTaskbar.cpp ClearTaskbar.res /Fe:ClearTaskbar.exe /link /SUBSYSTEM:WINDOWS user32.lib dwmapi.lib advapi32.lib comdlg32.lib uxtheme.lib gdi32.lib shell32.lib
+del *.obj *.lib *.exp *.res
+```
+
+Prebuilt binaries are provided on the releases page, which is the recommended way to get them.
 
 ## Requirements and caveats
 
