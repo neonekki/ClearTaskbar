@@ -23,10 +23,73 @@
 #include <ocidl.h>
 #include <inspectable.h>
 #include <windows.ui.xaml.h>
+#include <windows.ui.xaml.media.h>
+#include <windows.ui.xaml.shapes.h>
 #include <xamlom.h>
+#include <roapi.h>
 #include <wrl/client.h>
+#include <wrl/wrappers/corewrappers.h>
 
 using Microsoft::WRL::ComPtr;
+using Microsoft::WRL::Wrappers::HStringReference;
+
+// ---------------------------------------------------------------------------------------------
+// Thumbnail preview background
+//
+// Windows 11 draws the taskbar thumbnail previews in the same XAML island, with the same
+// element names as the taskbar itself:
+//
+//   Taskbar.TaskbarBackground#HoverFlyoutBackgroundControl > Grid > Rectangle#BackgroundFill
+//
+// Zeroing that fill - which is what the taskbar's own fill gets - leaves the previews
+// see-through, so the flyout fill is coloured instead, pure black by default.
+// ---------------------------------------------------------------------------------------------
+
+class Tap;
+
+// Stored by ClearTaskbar.exe; 0xFFFFFFFF means "leave what Windows has".
+static const DWORD kPreviewWindowsDefault = 0xFFFFFFFFu;
+static const DWORD kPreviewPureBlack = 0x00000000u;
+
+static DWORD ReadPreviewColor()
+{
+    DWORD rgb = 0, size = sizeof(rgb), type = 0;
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\ClearTaskbar", L"PreviewColor",
+                     RRF_RT_REG_DWORD, &type, &rgb, &size) != ERROR_SUCCESS)
+        return kPreviewPureBlack;
+    return rgb;
+}
+
+// The brush has to be created inside explorer's XAML runtime, on its UI thread (we are on it).
+static ComPtr<ABI::Windows::UI::Xaml::Media::ISolidColorBrush> MakeSolidBrush(DWORD rgb)
+{
+    ComPtr<ABI::Windows::UI::Xaml::Media::ISolidColorBrush> brush;
+    ComPtr<IActivationFactory> factory;
+    HStringReference cls(RuntimeClass_Windows_UI_Xaml_Media_SolidColorBrush);
+    if (FAILED(RoGetActivationFactory(cls.Get(), IID_PPV_ARGS(factory.GetAddressOf())))) return brush;
+    ComPtr<IInspectable> instance;
+    if (FAILED(factory->ActivateInstance(instance.GetAddressOf()))) return brush;
+    if (FAILED(instance.As(&brush))) return brush;
+
+    ABI::Windows::UI::Color c;
+    c.A = 0xFF;
+    c.R = (BYTE)((rgb >> 16) & 0xFF);
+    c.G = (BYTE)((rgb >> 8) & 0xFF);
+    c.B = (BYTE)(rgb & 0xFF);
+    if (FAILED(brush->put_Color(c))) brush.Reset();
+    return brush;
+}
+
+// Fills we changed, with the brush Windows had there, so "default" can put it back.
+struct PreviewFill
+{
+    InstanceHandle handle = 0;
+    ComPtr<ABI::Windows::UI::Xaml::Media::IBrush> original;
+};
+static PreviewFill g_preview[16];
+static int g_previewCount = 0;
+
+static Tap* g_instance = nullptr;   // live TAP, so a second run can re-read the colour
 
 // {5C0B6A4E-8B0E-4B1D-9E6F-2F1A7D3C9A11}  (must match ClearTaskbar.cpp)
 static const CLSID CLSID_TaskbarTap =
@@ -82,23 +145,90 @@ class Tap final : public IObjectWithSite, public IVisualTreeServiceCallback2
     ComPtr<IVisualTreeService> m_tree;
     int m_hidden = 0;
 
-    // True when the element's parent is a taskbar *flyout* background
-    // (Taskbar.TaskbarBackground#HoverFlyoutBackgroundControl and friends), whose inner
-    // rectangles are named exactly like the taskbar ones - those must stay untouched.
-    bool ParentIsFlyout(InstanceHandle parent)
+    // True when the element sits inside a taskbar flyout - the thumbnail previews live in
+    // Taskbar.TaskbarBackground#HoverFlyoutBackgroundControl > Grid > ...  The flyout's inner
+    // Grid has no name of its own, so the whole ancestor chain is checked, not just the parent.
+    bool AncestorIsFlyout(InstanceHandle h)
     {
-        if (!parent || !m_diag) return false;
+        if (!h || !m_diag) return false;
         ComPtr<IInspectable> obj;
-        if (FAILED(m_diag->GetIInspectableFromHandle(parent, obj.GetAddressOf()))) return false;
-        ComPtr<ABI::Windows::UI::Xaml::IFrameworkElement> fe;
-        if (FAILED(obj.As(&fe))) return false;
-        HSTRING name = nullptr;
-        if (FAILED(fe->get_Name(&name)) || !name) return false;
-        UINT32 len = 0;
-        const wchar_t* raw = WindowsGetStringRawBuffer(name, &len);
-        bool flyout = raw && wcsstr(raw, L"Flyout") != nullptr;
-        WindowsDeleteString(name);
-        return flyout;
+        if (FAILED(m_diag->GetIInspectableFromHandle(h, obj.GetAddressOf()))) return false;
+        ComPtr<ABI::Windows::UI::Xaml::IDependencyObject> node;
+        if (FAILED(obj.As(&node))) return false;
+
+        for (int depth = 0; depth < 12 && node; depth++)
+        {
+            ComPtr<ABI::Windows::UI::Xaml::IFrameworkElement> fe;
+            if (FAILED(node.As(&fe))) return false;
+
+            HSTRING name = nullptr;
+            if (SUCCEEDED(fe->get_Name(&name)) && name)
+            {
+                UINT32 len = 0;
+                const wchar_t* raw = WindowsGetStringRawBuffer(name, &len);
+                const bool flyout = raw && wcsstr(raw, L"Flyout") != nullptr;
+                WindowsDeleteString(name);
+                if (flyout) return true;
+            }
+
+            ComPtr<ABI::Windows::UI::Xaml::IDependencyObject> parent;
+            if (FAILED(fe->get_Parent(parent.GetAddressOf()))) return false;
+            node = parent;
+        }
+        return false;
+    }
+
+    // Colour the preview flyout's fill instead of hiding it.
+    void ColourPreviewFill(InstanceHandle h)
+    {
+        const DWORD rgb = ReadPreviewColor();
+        for (int i = 0; i < g_previewCount; i++)
+        {
+            if (g_preview[i].handle == h) { ApplyPreviewBrush(i, rgb); return; }
+        }
+
+        int slot = -1;
+        ComPtr<IInspectable> probe;
+        for (int i = 0; i < g_previewCount && slot < 0; i++)
+            if (FAILED(m_diag->GetIInspectableFromHandle(g_preview[i].handle, probe.GetAddressOf())))
+                slot = i;                                  // a closed flyout's slot: reuse it
+        if (slot < 0 && g_previewCount < (int)_countof(g_preview)) slot = g_previewCount++;
+        if (slot < 0) return;
+
+        ComPtr<IInspectable> obj;
+        if (FAILED(m_diag->GetIInspectableFromHandle(h, obj.GetAddressOf()))) return;
+        ComPtr<ABI::Windows::UI::Xaml::Shapes::IShape> shape;
+        if (FAILED(obj.As(&shape))) return;
+
+        g_preview[slot].handle = h;
+        g_preview[slot].original.Reset();
+        shape->get_Fill(g_preview[slot].original.GetAddressOf());
+        ApplyPreviewBrush(slot, rgb);
+    }
+
+    void ApplyPreviewBrush(int slot, DWORD rgb)
+    {
+        ComPtr<IInspectable> obj;
+        if (FAILED(m_diag->GetIInspectableFromHandle(g_preview[slot].handle, obj.GetAddressOf()))) return;
+        ComPtr<ABI::Windows::UI::Xaml::Shapes::IShape> shape;
+        if (FAILED(obj.As(&shape))) return;
+
+        if (rgb == kPreviewWindowsDefault)
+        {
+            if (g_preview[slot].original) shape->put_Fill(g_preview[slot].original.Get());
+            TapLog("[tap] preview fill restored to the Windows brush");
+            return;
+        }
+
+        ComPtr<ABI::Windows::UI::Xaml::Media::ISolidColorBrush> brush = MakeSolidBrush(rgb);
+        if (!brush) { TapLog("[tap] preview: could not create a solid brush"); return; }
+        ComPtr<ABI::Windows::UI::Xaml::Media::IBrush> asBrush;
+        brush.As(&asBrush);
+        const HRESULT hr = shape->put_Fill(asBrush.Get());
+        if (FAILED(hr)) { TapLog("[tap] preview: put_Fill hr=0x%08X", (unsigned)hr); return; }
+        ComPtr<ABI::Windows::UI::Xaml::IUIElement> ui;
+        if (SUCCEEDED(obj.As(&ui))) ui->put_Opacity(1.0);
+        TapLog("[tap] preview fill = #%06X", (unsigned)(rgb & 0xFFFFFFu));
     }
 
     bool Zero(InstanceHandle h, const wchar_t* name, const wchar_t* type)
@@ -137,6 +267,7 @@ public:
     // IObjectWithSite - called by the XAML diagnostics infrastructure inside explorer.
     STDMETHODIMP SetSite(IUnknown* site) override
     {
+        g_instance = this;
         m_site = site;
         if (!site) return S_OK;
 
@@ -159,25 +290,38 @@ public:
         return m_site ? m_site->QueryInterface(riid, ppv) : E_FAIL;
     }
 
+    // Called when the exe runs again while this TAP is still attached, so a changed
+    // --preview-color takes effect on the flyouts that already exist.
+    void RefreshPreview()
+    {
+        const DWORD rgb = ReadPreviewColor();
+        for (int i = 0; i < g_previewCount; i++) ApplyPreviewBrush(i, rgb);
+        TapLog("[tap] preview colour re-applied to %d fill(s)", g_previewCount);
+    }
+
     // IVisualTreeServiceCallback
     STDMETHODIMP OnVisualTreeChange(ParentChildRelation rel, VisualElement el, VisualMutationType type) override
     {
         if ((int)type != 0) return S_OK;              // 0 == Add
         if (!el.Handle || !el.Name || !el.Type) return S_OK;
 
+        const bool flyout = AncestorIsFlyout(rel.Parent ? rel.Parent : el.Handle);
+
         // The taskbar background control: clearing it takes the fill and the stroke with it.
         if (wcscmp(el.Name, L"BackgroundControl") == 0 && wcsstr(el.Type, L"TaskbarBackground") != nullptr)
         {
-            Zero(el.Handle, el.Name, el.Type);
+            if (!flyout) Zero(el.Handle, el.Name, el.Type);
             return S_OK;
         }
 
-        // Fallback / older builds: the background rectangles themselves.
+        // Fallback / older builds: the background rectangles themselves. The thumbnail-preview
+        // flyout draws the same names, and clearing it there left the previews see-through, so
+        // its fill is given a solid colour instead (pure black unless --preview-color says so).
         if (wcsstr(el.Type, L"Rectangle") != nullptr &&
             (wcscmp(el.Name, L"BackgroundFill") == 0 || wcscmp(el.Name, L"BackgroundStroke") == 0))
         {
-            if (ParentIsFlyout(rel.Parent)) return S_OK;
-            Zero(el.Handle, el.Name, el.Type);
+            if (!flyout) Zero(el.Handle, el.Name, el.Type);
+            else if (wcscmp(el.Name, L"BackgroundFill") == 0) ColourPreviewFill(el.Handle);
         }
         return S_OK;
     }
@@ -219,7 +363,14 @@ static volatile LONG g_attempts = 0;
 
 static void TryStart()
 {
-    if (InterlockedCompareExchange(&g_attached, 0, 0) != 0) { SignalReady(); return; }
+    if (InterlockedCompareExchange(&g_attached, 0, 0) != 0)
+    {
+        // Already attached in this explorer session (the exe was run again): pick up a changed
+        // preview colour without needing an explorer restart.
+        if (g_instance) g_instance->RefreshPreview();
+        SignalReady();
+        return;
+    }
 
     wchar_t self[MAX_PATH];
     if (!GetModuleFileNameW(g_hinst, self, MAX_PATH))

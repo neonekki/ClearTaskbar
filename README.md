@@ -12,6 +12,8 @@ result, and exits. There is no tray icon, no service, and no extra process left 
 - **Taskbar background:** fully transparent - you see the wallpaper (or the window behind it)
   through the taskbar, including on secondary monitors.
 - **Top separator line:** removed, both the XAML stroke and the 1px window border Windows draws.
+- **Thumbnail previews:** the pop-up preview background is painted a solid colour - pure
+  **`#000000`** by default, changeable - instead of being cleared like the taskbar.
 - **Exit behaviour:** applies once and terminates; it is registered to run once per login, so
   it costs nothing while you work.
 
@@ -46,9 +48,15 @@ Taskbar.TaskbarFrame
 `taptb.dll` attaches to **XAML diagnostics** (the same interface Visual Studio's Live Visual
 Tree uses), subscribes to visual-tree changes, and sets `Opacity = 0` on `BackgroundControl`
 and on both rectangles. Elements are re-sent as `Add` mutations whenever the shell rebuilds the
-taskbar, so it re-applies itself instead of relying on a timer. Rectangles inside the taskbar's
-flyouts (named `...FlyoutBackgroundControl`) are deliberately left alone - they use the same
-element names but are the thumbnail-preview background.
+taskbar, so it re-applies itself instead of relying on a timer.
+
+The taskbar's thumbnail-preview flyout reuses those element names inside
+`Taskbar.TaskbarBackground#HoverFlyoutBackgroundControl > Grid > Rectangle#BackgroundFill`, so the
+TAP detects a flyout by walking up the ancestor chain. Clearing that fill - which early versions
+did, because the flyout's inner `Grid` has no name of its own - left the previews see-through.
+Instead the fill gets a solid `SolidColorBrush`, created inside explorer's own XAML runtime,
+pure **`#000000`** unless configured otherwise. The brush Windows had there is remembered, so
+`--preview-color default` can put it back.
 
 ### Why the DLL is loaded from the inside
 
@@ -83,6 +91,7 @@ visual-tree callback with no timers, no polling, no IPC, and no separate process
 | `tap.cpp` | `taptb.dll`: the XAML diagnostics TAP that hides the taskbar background elements |
 | `build.bat` | Builds both binaries with MSVC (finds Visual Studio itself) |
 | `Enable startup.bat` / `Disable startup.bat` | Double-click wrappers for the login entry |
+| `Preview color.bat` | Asks for the thumbnail-preview background colour and applies it |
 | `.gitignore` | Keeps build output out of the repo |
 
 ## Usage
@@ -95,10 +104,16 @@ and `taptb.dll` must stay in the same folder.
 - **`Disable startup.bat`** - removes the login entry (the current look stays until explorer restarts).
 - **`ClearTaskbar.exe`** - apply now, silently, and make sure the login entry exists.
 - **`ClearTaskbar.exe --install`** / **`--uninstall`** - same, with a confirmation message.
+- **`Preview color.bat`** - asks for the thumbnail-preview background colour and applies it.
+- **`ClearTaskbar.exe --preview-color RRGGBB`** - set that colour, e.g. `--preview-color 101010`.
+- **`ClearTaskbar.exe --preview-color default`** - leave Windows' own preview background.
 
 The startup entry is a plain per-user value in
 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (no admin rights, no scheduled task), and it
 is rewritten automatically if the folder moves.
+
+The preview colour is stored per user in `HKCU\Software\ClearTaskbar` (`PreviewColor`). It is read
+whenever a preview flyout appears, so a new colour shows up on the very next hover - no restart.
 
 A short log is written to `%TEMP%\ClearTaskbar.log` on every run.
 

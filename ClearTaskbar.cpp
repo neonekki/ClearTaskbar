@@ -20,6 +20,11 @@
 //   ClearTaskbar.exe --install    same, but confirm with a message box
 //   ClearTaskbar.exe --uninstall  remove the login entry
 //
+// Thumbnail previews: Windows paints their background with the same element names as the
+// taskbar, so taptb.dll colours that fill instead of clearing it - pure #000000 by default.
+//   ClearTaskbar.exe --preview-color 101010    any 6-digit hex colour
+//   ClearTaskbar.exe --preview-color default   leave Windows' own preview background
+//
 // Writes a short log to %TEMP%\ClearTaskbar.log so a failure can be diagnosed.
 
 #define WIN32_LEAN_AND_MEAN
@@ -134,6 +139,63 @@ static bool RemoveRunEntry(void)
     return rc == ERROR_SUCCESS || rc == ERROR_FILE_NOT_FOUND;
 }
 
+// --- thumbnail preview background ---------------------------------------------------------------
+// taptb.dll reads this value when it colours the preview fill (see tap.cpp).
+static const wchar_t* kCfgKey = L"Software\\ClearTaskbar";
+static const wchar_t* kCfgValue = L"PreviewColor";
+static const DWORD kPreviewWindowsDefault = 0xFFFFFFFFu;
+
+static bool WritePreviewColor(DWORD rgb)
+{
+    HKEY key = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, kCfgKey, 0, nullptr, 0, KEY_SET_VALUE, nullptr,
+                        &key, nullptr) != ERROR_SUCCESS)
+        return false;
+    const LONG rc = RegSetValueExW(key, kCfgValue, 0, REG_DWORD, (const BYTE*)&rgb, sizeof(rgb));
+    RegCloseKey(key);
+    return rc == ERROR_SUCCESS;
+}
+
+// "--preview-color RRGGBB" or "--preview-color default" (also accepts a leading '#').
+static bool ParsePreviewColor(LPCWSTR cmd, DWORD* rgb, bool* found)
+{
+    *found = false;
+    const wchar_t* p = cmd ? wcsstr(cmd, L"--preview-color") : nullptr;
+    if (!p) return true;
+
+    p += wcslen(L"--preview-color");
+    while (*p == L' ' || *p == L'\t' || *p == L'=') p++;
+
+    wchar_t token[32] = {};
+    int n = 0;
+    if (*p == L'"')
+    {
+        for (++p; *p && *p != L'"' && n < 31; p++) token[n++] = *p;
+    }
+    else
+    {
+        while (*p && *p != L' ' && *p != L'\t' && n < 31) token[n++] = *p++;
+    }
+    if (!n) return false;
+
+    if (_wcsicmp(token, L"default") == 0 || _wcsicmp(token, L"auto") == 0)
+    {
+        *rgb = kPreviewWindowsDefault;
+        *found = true;
+        return true;
+    }
+
+    const wchar_t* hex = token[0] == L'#' ? token + 1 : token;
+    if (wcslen(hex) != 6) return false;
+    wchar_t* end = nullptr;
+    const unsigned long v = wcstoul(hex, &end, 16);
+    if (!end || *end) return false;
+
+    *rgb = (DWORD)(v & 0xFFFFFFul);
+    *found = true;
+    return true;
+}
+
 // --- user feedback ------------------------------------------------------------------------------
 // Started from a .bat/.cmd we print into that console; started by Windows at login (or by a
 // double-click on the exe) there is no console, so we use a message box. Never both.
@@ -187,6 +249,19 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR cmdLine, int)
 
     ClearTaskbarLog();
     Log("---- start (pid %lu)", GetCurrentProcessId());
+
+    DWORD preview = 0;
+    bool previewGiven = false;
+    if (!ParsePreviewColor(cmdLine, &preview, &previewGiven))
+    {
+        Log("--preview-color needs 6 hex digits (000000) or \"default\"; keeping the stored value");
+    }
+    else if (previewGiven)
+    {
+        const bool stored = WritePreviewColor(preview);
+        Log("preview colour %s: #%06X", stored ? "stored" : "NOT stored",
+            (unsigned)(preview & 0xFFFFFFu));
+    }
 
     // Wait for the taskbar (max ~30 s) - at login explorer may not be ready yet.
     HWND tray = nullptr;
@@ -259,13 +334,28 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR cmdLine, int)
     Log("login entry: %s", startup ? "ok" : "could not write it");
 
     if (confirm)
-        Feedback(ok && startup
-                     ? L"Applied, and enabled at startup.\n"
-                       L"ClearTaskbar runs once at every login, applies the look and exits -\n"
-                       L"no extra process stays in the background."
-                     : L"Applied, but the startup entry could not be written - see \n"
-                       L"%TEMP%\\ClearTaskbar.log",
-                 !(ok && startup));
+    {
+        wchar_t extra[160] = L"";
+        if (previewGiven)
+        {
+            if (preview == kPreviewWindowsDefault)
+                wcscpy_s(extra, L"\nThumbnail previews: Windows' own background.");
+            else
+                _snwprintf_s(extra, _countof(extra), _TRUNCATE,
+                             L"\nThumbnail previews: solid #%06X.", (unsigned)(preview & 0xFFFFFFu));
+        }
+
+        wchar_t msg[600];
+        _snwprintf_s(msg, _countof(msg), _TRUNCATE, L"%ls%ls",
+                     ok && startup
+                         ? L"Applied, and enabled at startup.\n"
+                           L"ClearTaskbar runs once at every login, applies the look and exits -\n"
+                           L"no extra process stays in the background."
+                         : L"Applied, but the startup entry could not be written - see \n"
+                           L"%TEMP%\\ClearTaskbar.log",
+                     extra);
+        Feedback(msg, !(ok && startup));
+    }
 
     return ok ? 0 : 3;
 }
