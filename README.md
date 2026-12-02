@@ -13,8 +13,8 @@ and exits. There is no tray icon, no service, and no extra process left running.
 - **Taskbar background:** fully clear, or a solid colour at any opacity - on every monitor.
 - **Top separator line:** removed (both the XAML stroke and the 1px window border), or kept, as
   you prefer.
-- **Hover preview window:** clear, OLED black, the Windows accent colour, or a custom colour. The
-  previews themselves keep working exactly as before.
+- **Hover preview window:** clear, or left at Windows' own grey. The previews themselves keep
+  working exactly as before.
 - **Exit behaviour:** applies once and terminates; it is registered to run once per login, so it
   costs nothing while you work.
 
@@ -29,7 +29,7 @@ Taskbar background
   [x] Remove the top separator line
 
 Hover preview background
-  ( ) Clear   ( ) OLED black   ( ) Accent colour   ( ) Custom [hex] [Pick...]
+  ( ) Clear (see-through)   ( ) Windows default (grey)
 
 [ ] Start ClearTaskbar with Windows
                                      [ Apply ]  [ Cancel ]
@@ -98,13 +98,14 @@ The preview fill then gets:
 | Style | What happens |
 | --- | --- |
 | Clear | `Opacity = 0` |
-| OLED black | solid `#000000` |
-| Windows accent | solid brush in the current accent, read from `HKCU\Software\Microsoft\Windows\DWM` (`AccentColor`, then `ColorizationColor`) |
-| Custom | solid `#RRGGBB` |
+| Windows default | nothing is touched, the shell paints its own grey |
 
-Brushes are created inside explorer's own XAML runtime, on its UI thread, so they behave like
-brushes Windows itself set. Settings are re-read whenever a preview appears, which is why a change
-shows up on the next hover and the accent style follows accent changes.
+Recolouring the popup was tried and dropped: setting the fill and its parent containers reports
+success, but the grey the popup actually paints comes from layers that are not exposed through
+the diagnostics tree, so the popup kept its own colour. Clear works because opacity on the named
+fill is what makes it see-through.
+
+Settings are re-read whenever a preview appears, so a change shows up on the next hover.
 
 ### Why the DLL is loaded from the inside
 
@@ -154,16 +155,14 @@ ClearTaskbar.exe --opacity 60             opacity of that colour, 0-100
 ClearTaskbar.exe --separator off          remove the top separator line (default)
 ClearTaskbar.exe --separator on           keep the top separator line
 ClearTaskbar.exe --preview clear          hover preview see-through
-ClearTaskbar.exe --preview black          hover preview OLED black
-ClearTaskbar.exe --preview accent         hover preview in the Windows accent colour
-ClearTaskbar.exe --preview 101010         hover preview in a custom colour
+ClearTaskbar.exe --preview default        hover preview left at Windows' grey
 ClearTaskbar.exe --install                apply and confirm (used by "Enable startup.bat")
 ClearTaskbar.exe --uninstall              remove the login entry
 ClearTaskbar.exe --startup                what the login entry runs: apply, never ask
 ```
 
 Settings live in `HKCU\Software\ClearTaskbar` (`TaskbarColor`, `TaskbarOpacity`,
-`RemoveSeparator`, `PreviewMode`, `PreviewColor`) and the login entry is a plain per-user value in
+`RemoveSeparator`, `PreviewMode`; an old `PreviewColor` value is ignored) and the login entry is a plain per-user value in
 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` - no admin rights, no service, no scheduled
 task. The entry is rewritten automatically if the folder moves, and `--startup` means a login
 never pops the menu up.

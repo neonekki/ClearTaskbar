@@ -38,11 +38,9 @@ using Microsoft::WRL::Wrappers::HStringReference;
 // Settings shared with ClearTaskbar.exe through HKCU\Software\ClearTaskbar.
 static const wchar_t* kCfgKey = L"Software\\ClearTaskbar";
 
-// Preview background styles.
+// Preview window backgrounds: clear, or Windows' own grey (left untouched).
 static const DWORD kPreviewClear = 0;
-static const DWORD kPreviewBlack = 1;
-static const DWORD kPreviewAccent = 2;
-static const DWORD kPreviewCustom = 3;
+static const DWORD kPreviewGray = 1;
 
 static bool ReadDword(const wchar_t* key, const wchar_t* name, DWORD* out)
 {
@@ -50,27 +48,12 @@ static bool ReadDword(const wchar_t* key, const wchar_t* name, DWORD* out)
     return RegGetValueW(HKEY_CURRENT_USER, key, name, RRF_RT_REG_DWORD, &type, out, &size) == ERROR_SUCCESS;
 }
 
-// Windows keeps the accent colour as 0xAABBGGRR.
-static DWORD ReadAccentColor()
-{
-    DWORD v = 0;
-    if (ReadDword(L"Software\\Microsoft\\Windows\\DWM", L"AccentColor", &v))
-        return ((v & 0xFF) << 16) | (v & 0xFF00) | ((v >> 16) & 0xFF);
-
-    v = 0;
-    if (ReadDword(L"Software\\Microsoft\\Windows\\DWM", L"ColorizationColor", &v))
-        return v & 0xFFFFFF;                                  // 0xAARRGGBB
-
-    return 0x000000;
-}
-
 struct Settings
 {
     DWORD taskbarColor = 0x000000;
     DWORD taskbarOpacity = 0;          // percent; 0 means fully clear
     bool  removeSeparator = true;
-    DWORD previewMode = kPreviewBlack;
-    DWORD previewColor = 0;
+    DWORD previewMode = kPreviewGray;
 };
 
 static Settings ReadSettings()
@@ -83,20 +66,11 @@ static Settings ReadSettings()
     DWORD sep = 1;
     if (ReadDword(kCfgKey, L"RemoveSeparator", &sep)) s.removeSeparator = sep != 0;
 
-    if (!ReadDword(kCfgKey, L"PreviewMode", &s.previewMode)) s.previewMode = kPreviewBlack;
-    ReadDword(kCfgKey, L"PreviewColor", &s.previewColor);
+    // Anything but Clear means "leave Windows alone", which also covers the values older
+    // versions wrote (OLED black, accent, custom).
+    if (!ReadDword(kCfgKey, L"PreviewMode", &s.previewMode) || s.previewMode != kPreviewClear)
+        s.previewMode = kPreviewGray;
     return s;
-}
-
-static DWORD PreviewColorOf(const Settings& s)
-{
-    switch (s.previewMode)
-    {
-    case kPreviewClear:  return 0;
-    case kPreviewAccent: return ReadAccentColor();
-    case kPreviewCustom: return s.previewColor & 0xFFFFFF;
-    default:             return 0x000000;
-    }
 }
 
 // The brush has to be created inside explorer's XAML runtime, on its UI thread (we are on it).
@@ -338,100 +312,31 @@ class Tap final : public IObjectWithSite, public IVisualTreeServiceCallback2
         ++m_strokes;
     }
 
-    // The popup's surface differs between builds: sometimes the fill rectangle is what you see,
-    // sometimes the container above it carries its own (acrylic) brush. Colour both, and report
-    // whether the fill write survived - if the shell overwrites it, that shows in the log.
-    bool PaintPreviewContainers(InstanceHandle h, DWORD rgb, bool clear)
+    // Clear mode: hide the fill and blank the containers around it. Windows' grey option writes
+    // nothing at all - the popup is left exactly as the shell built it.
+    void ClearPreviewFill(InstanceHandle h)
     {
-        ComPtr<ABI::Windows::UI::Xaml::Media::ISolidColorBrush> brush;
-        ComPtr<ABI::Windows::UI::Xaml::Media::IBrush> asBrush;
-        if (!clear)
-        {
-            brush = MakeSolidBrush(rgb, 0xFF);
-            if (!brush) return false;
-            brush.As(&asBrush);
-        }
+        SetOpacity(h, 0.0);
 
-        bool painted = false;
         InstanceHandle p = ParentOf(h);
         for (int depth = 0; depth < 4 && p; depth++)
         {
             ComPtr<IInspectable> obj;
             ComPtr<ABI::Windows::UI::Xaml::Controls::IPanel> panel;
             if (SUCCEEDED(m_diag->GetIInspectableFromHandle(p, obj.GetAddressOf())) &&
-                SUCCEEDED(obj.As(&panel)) &&
-                SUCCEEDED(panel->put_Background(asBrush.Get())))
-                painted = true;
-            p = ParentOf(p);
-        }
-        return painted;
-    }
-
-    // Compact ancestry of a preview fill, for the one log line per preview.
-    void ChainInto(char* out, size_t cch, InstanceHandle h)
-    {
-        size_t used = 0;
-        out[0] = 0;
-        InstanceHandle p = ParentOf(h);
-        for (int depth = 0; depth < 4 && p; depth++)
-        {
-            char narrow[96] = "(unnamed)";
-            ComPtr<IInspectable> obj;
-            ComPtr<ABI::Windows::UI::Xaml::IFrameworkElement> fe;
-            if (SUCCEEDED(m_diag->GetIInspectableFromHandle(p, obj.GetAddressOf())) &&
-                SUCCEEDED(obj.As(&fe)))
-            {
-                HSTRING s = nullptr;
-                if (SUCCEEDED(fe->get_Name(&s)) && s)
-                {
-                    UINT32 len = 0;
-                    const wchar_t* raw = WindowsGetStringRawBuffer(s, &len);
-                    if (raw && len)
-                        WideCharToMultiByte(CP_UTF8, 0, raw, -1, narrow, sizeof(narrow), nullptr, nullptr);
-                    WindowsDeleteString(s);
-                }
-            }
-            used += (size_t)snprintf(out + used, cch - used, "%s%s", used ? "<-" : "", narrow);
-            if (used >= cch - 1) break;
+                SUCCEEDED(obj.As(&panel)))
+                panel->put_Background(nullptr);
             p = ParentOf(p);
         }
     }
 
     void StylePreviewFill(InstanceHandle h, const Settings& s)
     {
-        const bool clear = s.previewMode == kPreviewClear;
-        const DWORD rgb = clear ? 0 : PreviewColorOf(s);
-
-        bool fillOk = false;
-        if (clear)
+        if (s.previewMode == kPreviewClear)
         {
-            fillOk = SetOpacity(h, 0.0);
+            ClearPreviewFill(h);
+            TapLog("[tap] preview: clear");
         }
-        else
-        {
-            ComPtr<ABI::Windows::UI::Xaml::Media::ISolidColorBrush> brush = MakeSolidBrush(rgb, 0xFF);
-            ComPtr<ABI::Windows::UI::Xaml::Media::IBrush> asBrush;
-            ComPtr<IInspectable> obj;
-            ComPtr<ABI::Windows::UI::Xaml::Shapes::IShape> shape;
-            if (brush) brush.As(&asBrush);
-            if (asBrush &&
-                SUCCEEDED(m_diag->GetIInspectableFromHandle(h, obj.GetAddressOf())) &&
-                SUCCEEDED(obj.As(&shape)) &&
-                SUCCEEDED(shape->put_Fill(asBrush.Get())))
-            {
-                ComPtr<ABI::Windows::UI::Xaml::Media::IBrush> readBack;
-                shape->get_Fill(readBack.GetAddressOf());
-                fillOk = readBack.Get() == asBrush.Get();
-            }
-        }
-
-        const bool containerOk = PaintPreviewContainers(h, rgb, clear);
-
-        char chain[200] = {};
-        ChainInto(chain, sizeof(chain), h);
-        TapLog("[tap] preview %s: fill %s, container %s (%s)",
-               clear ? "clear" : "colour",
-               fillOk ? "ok" : "no", containerOk ? "ok" : "no", chain);
         ++m_preview;
     }
 
@@ -481,9 +386,7 @@ public:
                (unsigned)hr,
                s.taskbarOpacity == 0 ? "clear" : "coloured",
                s.removeSeparator ? "removed" : "kept",
-               s.previewMode == kPreviewClear  ? "clear"
-             : s.previewMode == kPreviewAccent ? "accent"
-             : s.previewMode == kPreviewCustom ? "custom" : "oled black",
+               s.previewMode == kPreviewClear ? "clear" : "windows default",
                m_controls + m_fills + m_strokes + m_preview);
         SignalReady();
         return hr;
@@ -507,9 +410,7 @@ public:
         TapLog("[tap] settings re-applied: taskbar %s, separator %s, preview %s",
                s.taskbarOpacity == 0 ? "clear" : "coloured",
                s.removeSeparator ? "removed" : "kept",
-               s.previewMode == kPreviewClear  ? "clear"
-             : s.previewMode == kPreviewAccent ? "accent"
-             : s.previewMode == kPreviewCustom ? "custom" : "oled black");
+               s.previewMode == kPreviewClear ? "clear" : "windows default");
     }
 
     // IVisualTreeServiceCallback

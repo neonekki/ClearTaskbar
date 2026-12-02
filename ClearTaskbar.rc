@@ -1,7 +1,7 @@
 #include <windows.h>
 #include "resource.h"
 
-IDD_SETUP DIALOGEX 0, 0, 264, 296
+IDD_SETUP DIALOGEX 0, 0, 264, 276
 STYLE DS_SETFONT | DS_MODALFRAME | DS_FIXEDSYS | WS_POPUP | WS_CAPTION | WS_SYSMENU
 EXSTYLE WS_EX_DLGMODALFRAME
 CAPTION "ClearTaskbar"
@@ -23,23 +23,17 @@ BEGIN
     CONTROL         "Remove the top separator line", IDC_SEPARATOR, "Button",
                     BS_AUTOCHECKBOX | WS_GROUP | WS_TABSTOP, 24, 104, 210, 11
 
-    GROUPBOX        "Hover preview background", IDC_PREVIEW_GROUP, 12, 138, 240, 72
+    GROUPBOX        "Hover preview background", IDC_PREVIEW_GROUP, 12, 138, 240, 50
     CONTROL         "Clear (see-through)", IDC_PREVIEW_CLEAR, "Button",
                     BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP, 24, 152, 210, 11
-    CONTROL         "OLED black (#000000)", IDC_PREVIEW_BLACK, "Button",
+    CONTROL         "Windows default (grey)", IDC_PREVIEW_GRAY, "Button",
                     BS_AUTORADIOBUTTON, 24, 166, 210, 11
-    CONTROL         "Follow the Windows accent colour", IDC_PREVIEW_ACCENT, "Button",
-                    BS_AUTORADIOBUTTON, 24, 180, 210, 11
-    CONTROL         "Custom colour:", IDC_PREVIEW_CUSTOM, "Button",
-                    BS_AUTORADIOBUTTON, 24, 194, 66, 11
-    EDITTEXT        IDC_COLOR_EDIT, 94, 192, 54, 14, ES_AUTOHSCROLL | ES_UPPERCASE
-    PUSHBUTTON      "Pick...", IDC_COLOR_PICK, 154, 191, 48, 16
 
     CONTROL         "Start ClearTaskbar with Windows", IDC_STARTUP, "Button",
-                    BS_AUTOCHECKBOX | WS_GROUP | WS_TABSTOP, 12, 220, 240, 11
+                    BS_AUTOCHECKBOX | WS_GROUP | WS_TABSTOP, 12, 196, 240, 11
     LTEXT           "Apply changes immediately. Nothing is left running in the background.",
-                    -1, 12, 238, 240, 20
+                    -1, 12, 214, 240, 20
 
-    DEFPUSHBUTTON   "Apply", IDOK, 150, 268, 48, 16
-    PUSHBUTTON      "Cancel", IDCANCEL, 202, 268, 50, 16
+    DEFPUSHBUTTON   "Apply", IDOK, 150, 246, 48, 16
+    PUSHBUTTON      "Cancel", IDCANCEL, 202, 246, 50, 16
 END
