@@ -1,0 +1,13 @@
+# build output
+*.exe
+*.dll
+*.obj
+*.lib
+*.exp
+*.pdb
+*.ilk
+*.res
+vs_path.tmp
+
+# tooling
+.freebuff/
