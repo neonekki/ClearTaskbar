@@ -24,6 +24,7 @@
 #include <ocidl.h>
 #include <inspectable.h>
 #include <windows.ui.xaml.h>
+#include <windows.ui.xaml.controls.h>
 #include <windows.ui.xaml.media.h>
 #include <windows.ui.xaml.shapes.h>
 #include <xamlom.h>
@@ -337,18 +338,100 @@ class Tap final : public IObjectWithSite, public IVisualTreeServiceCallback2
         ++m_strokes;
     }
 
+    // The popup's surface differs between builds: sometimes the fill rectangle is what you see,
+    // sometimes the container above it carries its own (acrylic) brush. Colour both, and report
+    // whether the fill write survived - if the shell overwrites it, that shows in the log.
+    bool PaintPreviewContainers(InstanceHandle h, DWORD rgb, bool clear)
+    {
+        ComPtr<ABI::Windows::UI::Xaml::Media::ISolidColorBrush> brush;
+        ComPtr<ABI::Windows::UI::Xaml::Media::IBrush> asBrush;
+        if (!clear)
+        {
+            brush = MakeSolidBrush(rgb, 0xFF);
+            if (!brush) return false;
+            brush.As(&asBrush);
+        }
+
+        bool painted = false;
+        InstanceHandle p = ParentOf(h);
+        for (int depth = 0; depth < 4 && p; depth++)
+        {
+            ComPtr<IInspectable> obj;
+            ComPtr<ABI::Windows::UI::Xaml::Controls::IPanel> panel;
+            if (SUCCEEDED(m_diag->GetIInspectableFromHandle(p, obj.GetAddressOf())) &&
+                SUCCEEDED(obj.As(&panel)) &&
+                SUCCEEDED(panel->put_Background(asBrush.Get())))
+                painted = true;
+            p = ParentOf(p);
+        }
+        return painted;
+    }
+
+    // Compact ancestry of a preview fill, for the one log line per preview.
+    void ChainInto(char* out, size_t cch, InstanceHandle h)
+    {
+        size_t used = 0;
+        out[0] = 0;
+        InstanceHandle p = ParentOf(h);
+        for (int depth = 0; depth < 4 && p; depth++)
+        {
+            char narrow[96] = "(unnamed)";
+            ComPtr<IInspectable> obj;
+            ComPtr<ABI::Windows::UI::Xaml::IFrameworkElement> fe;
+            if (SUCCEEDED(m_diag->GetIInspectableFromHandle(p, obj.GetAddressOf())) &&
+                SUCCEEDED(obj.As(&fe)))
+            {
+                HSTRING s = nullptr;
+                if (SUCCEEDED(fe->get_Name(&s)) && s)
+                {
+                    UINT32 len = 0;
+                    const wchar_t* raw = WindowsGetStringRawBuffer(s, &len);
+                    if (raw && len)
+                        WideCharToMultiByte(CP_UTF8, 0, raw, -1, narrow, sizeof(narrow), nullptr, nullptr);
+                    WindowsDeleteString(s);
+                }
+            }
+            used += (size_t)snprintf(out + used, cch - used, "%s%s", used ? "<-" : "", narrow);
+            if (used >= cch - 1) break;
+            p = ParentOf(p);
+        }
+    }
+
     void StylePreviewFill(InstanceHandle h, const Settings& s)
     {
-        if (s.previewMode == kPreviewClear)
+        const bool clear = s.previewMode == kPreviewClear;
+        const DWORD rgb = clear ? 0 : PreviewColorOf(s);
+
+        bool fillOk = false;
+        if (clear)
         {
-            SetOpacity(h, 0.0);
-            TapLog("[tap] preview fill: clear");
+            fillOk = SetOpacity(h, 0.0);
         }
         else
         {
-            const DWORD rgb = PreviewColorOf(s);
-            if (PaintSolid(h, rgb, 0xFF)) TapLog("[tap] preview fill: #%06X", (unsigned)(rgb & 0xFFFFFFu));
+            ComPtr<ABI::Windows::UI::Xaml::Media::ISolidColorBrush> brush = MakeSolidBrush(rgb, 0xFF);
+            ComPtr<ABI::Windows::UI::Xaml::Media::IBrush> asBrush;
+            ComPtr<IInspectable> obj;
+            ComPtr<ABI::Windows::UI::Xaml::Shapes::IShape> shape;
+            if (brush) brush.As(&asBrush);
+            if (asBrush &&
+                SUCCEEDED(m_diag->GetIInspectableFromHandle(h, obj.GetAddressOf())) &&
+                SUCCEEDED(obj.As(&shape)) &&
+                SUCCEEDED(shape->put_Fill(asBrush.Get())))
+            {
+                ComPtr<ABI::Windows::UI::Xaml::Media::IBrush> readBack;
+                shape->get_Fill(readBack.GetAddressOf());
+                fillOk = readBack.Get() == asBrush.Get();
+            }
         }
+
+        const bool containerOk = PaintPreviewContainers(h, rgb, clear);
+
+        char chain[200] = {};
+        ChainInto(chain, sizeof(chain), h);
+        TapLog("[tap] preview %s: fill %s, container %s (%s)",
+               clear ? "clear" : "colour",
+               fillOk ? "ok" : "no", containerOk ? "ok" : "no", chain);
         ++m_preview;
     }
 
