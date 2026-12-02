@@ -11,3 +11,6 @@ vs_path.tmp
 
 # tooling
 .freebuff/
+
+# linker byproduct of the dialog manifest
+*.manifest
