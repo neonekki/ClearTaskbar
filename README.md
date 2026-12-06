@@ -205,3 +205,7 @@ Prebuilt binaries are provided on the releases page, which is the recommended wa
 - The element names above are internal to Windows and are not a stable public API; a future
   build may need them adjusted.
 - The binaries are **unsigned**, so SmartScreen may warn on first run.
+
+## License
+
+GPLv3 - see [LICENSE](LICENSE).
